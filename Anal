@@ -1,3 +1,5 @@
+print("おっぱいだいすき！")
+
 local CONFIG = {
     SAFE_MODE = false,
     LEARN_PACKETS = 1,
