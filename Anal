@@ -8,7 +8,6 @@ local CONFIG = {
     KEY = "jdsbau",
     FIRST_PACKET_TIMEOUT = 15,
     BLOCK_KICK = true,
-    BLOCK_ERRORS = false,
     PATCH_CONTROLLERS = true,
 }
 
@@ -17,7 +16,6 @@ local _t0 = tick()
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ReplicatedFirst   = game:GetService("ReplicatedFirst")
-local ScriptContext     = game:GetService("ScriptContext")
 
 local plr = Players.LocalPlayer
 if not plr then
@@ -167,15 +165,13 @@ local function build(nonce, realIndex)
     return p, N
 end
 
-local originalFireServer = ev.FireServer
-
 local function fire(p, N)
     local desc1 = p[N] and p[N][1]
     if type(desc1) ~= "table" then desc1 = {} end
     local outer = {p, desc1}
     STATE.mine = true
     local ok, err = pcall(function()
-        originalFireServer(ev, table.unpack(outer, 1, 5))
+        ev:FireServer(table.unpack(outer, 1, 5))
     end)
     STATE.mine = false
     if ok then
@@ -239,60 +235,52 @@ local function observe(args)
 end
 
 do
-    local hook = hookfunction or (getgenv().oth and getgenv().oth.hook)
-    if hook then
-        local ok = pcall(function()
-            local wrapped = newcclosure(function(self, ...)
-                if self ~= ev then
-                    return originalFireServer(self, ...)
-                end
-                if STATE.mine then
-                    return originalFireServer(self, ...)
-                end
+    local oldNamecall
 
-                local now  = tick()
-                local args = table.pack(...)
+    local function namecallHook(self, ...)
+        local method = getnamecallmethod()
 
-                if not STATE.first_seen then
-                    STATE.first_seen   = true
-                    STATE.hijack_ready = true
-                    STATE.last_fire    = now
-                else
-                    STATE.last_fire = now
-                end
+        if self == ev and method == "FireServer" and not STATE.mine then
+            local now  = tick()
+            local args = table.pack(...)
 
-                local suppress = (STATE.phase == "LIVE")
-                if suppress then
-                    STATE.stats.suppressed = STATE.stats.suppressed + 1
-                end
+            if not STATE.first_seen then
+                STATE.first_seen   = true
+                STATE.hijack_ready = true
+                STATE.last_fire    = now
+            else
+                STATE.last_fire = now
+            end
 
-                task.defer(function() pcall(observe, args) end)
+            local suppress = (STATE.phase == "LIVE")
+            if suppress then
+                STATE.stats.suppressed = STATE.stats.suppressed + 1
+            end
 
-                if suppress then return nil end
-                return originalFireServer(self, ...)
-            end)
-            hook(originalFireServer, wrapped)
-        end)
-        if not ok then warn("[AC] FireServer hook failed") end
+            task.defer(function() pcall(observe, args) end)
+
+            if suppress then return nil end
+        elseif CONFIG.BLOCK_KICK and self == plr and (method == "Kick" or method == "kick") and not checkcaller() then
+            STATE.stats.blocked_kicks = STATE.stats.blocked_kicks + 1
+            return nil
+        end
+
+        return oldNamecall(self, ...)
     end
-end
 
-if CONFIG.BLOCK_KICK then
-    for _, name in ipairs({"Kick", "kick"}) do
-        pcall(function()
-            local orig = plr[name]
-            if type(orig) ~= "function" then return end
-            local hook = hookfunction or (getgenv().oth and getgenv().oth.hook)
-            if not hook then return end
-            local wrapped = newcclosure(function(self, ...)
-                if self == plr and not checkcaller() then
-                    STATE.stats.blocked_kicks = STATE.stats.blocked_kicks + 1
-                    return nil
-                end
-                return orig(self, ...)
-            end)
-            hook(orig, wrapped)
-        end)
+    local ok = pcall(function()
+        local fn = newcclosure and newcclosure(namecallHook) or namecallHook
+        if type(hookmetamethod) == "function" then
+            oldNamecall = hookmetamethod(game, "__namecall", fn)
+        elseif type(getrawmetatable) == "function" then
+            local mt = getrawmetatable(game)
+            if type(setreadonly) == "function" then pcall(setreadonly, mt, false) end
+            oldNamecall = hookfunction(rawget(mt, "__namecall"), fn)
+        end
+    end)
+
+    if not ok or not oldNamecall then
+        warn("[AC] __namecall hook failed")
     end
 end
 
