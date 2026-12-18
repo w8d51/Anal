@@ -1,22 +1,18 @@
 print("おっぱいだいすき！")
 
 local CONFIG = {
-    SAFE_MODE = false,
     LEARN_PACKETS = 1,
     REAP_TARGET = "LocalScript3",
     REAP_EVERY = 0.5,
     RETRY_AFTER = 5,
     KEY = "jdsbau",
-    FIRST_PACKET_TIMEOUT = 10,
-    TIMING_MIMIC = false,
-    PROTECT_AC_PROPERTIES = true,
+    FIRST_PACKET_TIMEOUT = 15,
     BLOCK_KICK = true,
-    BLOCK_ERRORS = true,
+    BLOCK_ERRORS = false,
     PATCH_CONTROLLERS = true,
 }
 
 local _t0 = tick()
-if CONFIG.SAFE_MODE then task.wait(3) end
 
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -67,83 +63,12 @@ local STATE = {
     pending_ours   = nil,
     template    = nil,
     known_nonce = {},
-    expected_interval = 0.6,
-    min_interval = 0.25,
-    ema_alpha   = 0.5,
-    samples     = 0,
     stats = {
         learned=0, sent=0, fail=0, suppressed=0,
         inbound=0, gamePackets=0, killed=0, retries=0,
-        blocked_kicks=0, blocked_errors=0,
+        blocked_kicks=0,
     },
 }
-
-getgenv().setstackhidden = getgenv().setstackhidden or function(fn_or_level, hidden)
-    assert(typeof(hidden) == "boolean", "hidden must be boolean")
-    local ok, fn = pcall(function()
-        if typeof(fn_or_level) == "number" then
-            return debug.info(fn_or_level + 2, "f")
-        end
-        return fn_or_level
-    end)
-    assert(ok and fn, "invalid argument #1")
-    getgenv().__hidden_fns = getgenv().__hidden_fns or {}
-    getgenv().__hidden_fns[fn] = not hidden
-end
-
-local function safeHook(hookfn, ...)
-    local args = {...}
-    local func, inst, mm, detour
-    if hookfn == hookmetamethod then
-        inst, mm, detour = args[1], args[2], args[3]
-    else
-        func, detour = args[1], args[2]
-    end
-    local ok, original = pcall(function()
-        if type(newcclosure) == "function" and not iscclosure(detour) then
-            detour = newcclosure(detour)
-        end
-        if type(getgenv().setstackhidden) == "function" then
-            pcall(getgenv().setstackhidden, detour, true)
-        end
-        if hookfn == hookmetamethod then
-            return hookfn(inst, mm, detour)
-        else
-            return hookfn(func, detour)
-        end
-    end)
-    return ok and original or nil
-end
-
-local kProtectedProperties = { Enabled = true, Disabled = false }
-if CONFIG.PROTECT_AC_PROPERTIES and ac_script and type(getrawmetatable) == "function" then
-    pcall(function()
-        local mt = getrawmetatable(ac_script)
-        if not mt then return end
-        local oldidx    = rawget(mt, "__index")
-        local oldnewidx = rawget(mt, "__newindex")
-
-        if type(oldidx) == "function" and type(hookfunction) == "function" then
-            safeHook(hookfunction, oldidx, function(t, k)
-                if t == ac_script and not checkcaller() and kProtectedProperties[k] ~= nil then
-                    return kProtectedProperties[k]
-                end
-                return oldidx(t, k)
-            end)
-        end
-        if type(oldnewidx) == "function" and type(hookfunction) == "function" then
-            safeHook(hookfunction, oldnewidx, function(t, k, v)
-                if t == ac_script and not checkcaller() and kProtectedProperties[k] ~= nil then
-                    kProtectedProperties[k] = v
-                    if k == "Enabled"  then kProtectedProperties.Disabled = not v end
-                    if k == "Disabled" then kProtectedProperties.Enabled  = not v end
-                    return
-                end
-                return oldnewidx(t, k, v)
-            end)
-        end
-    end)
-end
 
 local function cipher(s)
     local k = CONFIG.KEY
@@ -242,13 +167,15 @@ local function build(nonce, realIndex)
     return p, N
 end
 
+local originalFireServer = ev.FireServer
+
 local function fire(p, N)
     local desc1 = p[N] and p[N][1]
     if type(desc1) ~= "table" then desc1 = {} end
     local outer = {p, desc1}
     STATE.mine = true
     local ok, err = pcall(function()
-        ev:FireServer(table.unpack(outer, 1, 5))
+        originalFireServer(ev, table.unpack(outer, 1, 5))
     end)
     STATE.mine = false
     if ok then
@@ -278,14 +205,7 @@ ev.OnClientEvent:Connect(function(a1, a2, a3)
     STATE.pending_ours = {packet=p, realIndex=realIndex}
 
     if STATE.phase == "LIVE" then
-        if CONFIG.TIMING_MIMIC then
-            task.defer(function()
-                task.wait(STATE.expected_interval)
-                fire(p, N)
-            end)
-        else
-            fire(p, N)
-        end
+        fire(p, N)
     end
 end)
 
@@ -322,10 +242,13 @@ do
     local hook = hookfunction or (getgenv().oth and getgenv().oth.hook)
     if hook then
         local ok = pcall(function()
-            local hook_orig
             local wrapped = newcclosure(function(self, ...)
-                if self ~= ev then return hook_orig(self, ...) end
-                if STATE.mine then return hook_orig(self, ...) end
+                if self ~= ev then
+                    return originalFireServer(self, ...)
+                end
+                if STATE.mine then
+                    return originalFireServer(self, ...)
+                end
 
                 local now  = tick()
                 local args = table.pack(...)
@@ -334,21 +257,8 @@ do
                     STATE.first_seen   = true
                     STATE.hijack_ready = true
                     STATE.last_fire    = now
-                    STATE.samples      = 1
                 else
-                    local interval = now - STATE.last_fire
-                    if interval > 0 then
-                        if STATE.samples == 0 then
-                            STATE.expected_interval = interval
-                        else
-                            STATE.expected_interval = STATE.ema_alpha * interval
-                                + (1 - STATE.ema_alpha) * STATE.expected_interval
-                        end
-                        STATE.samples = STATE.samples + 1
-                        if STATE.expected_interval < STATE.min_interval then
-                            STATE.expected_interval = STATE.min_interval
-                        end
-                    end
+                    STATE.last_fire = now
                 end
 
                 local suppress = (STATE.phase == "LIVE")
@@ -359,12 +269,9 @@ do
                 task.defer(function() pcall(observe, args) end)
 
                 if suppress then return nil end
-                return hook_orig(self, ...)
+                return originalFireServer(self, ...)
             end)
-            if type(getgenv().setstackhidden) == "function" then
-                pcall(getgenv().setstackhidden, wrapped, true)
-            end
-            hook_orig = hook(ev.FireServer, wrapped)
+            hook(originalFireServer, wrapped)
         end)
         if not ok then warn("[AC] FireServer hook failed") end
     end
@@ -384,27 +291,9 @@ if CONFIG.BLOCK_KICK then
                 end
                 return orig(self, ...)
             end)
-            if type(getgenv().setstackhidden) == "function" then
-                pcall(getgenv().setstackhidden, wrapped, true)
-            end
             hook(orig, wrapped)
         end)
     end
-end
-
-if CONFIG.BLOCK_ERRORS and type(getconnections) == "function" then
-    pcall(function()
-        local hook = hookfunction or (getgenv().oth and getgenv().oth.hook)
-        if not hook then return end
-        for _, conn in ipairs(getconnections(ScriptContext.Error)) do
-            if type(conn.Function) == "function" then
-                hook(conn.Function, newcclosure(function(...)
-                    STATE.stats.blocked_errors = STATE.stats.blocked_errors + 1
-                    return nil
-                end))
-            end
-        end
-    end)
 end
 
 local me = coroutine.running()
