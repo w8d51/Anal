@@ -31,15 +31,22 @@ end
 
 local ac_script = ReplicatedFirst:FindFirstChild("LocalScript3")
                     or ReplicatedFirst:WaitForChild("LocalScript3", 8)
-local remotes   = ReplicatedStorage:FindFirstChild("Remotes")
+
+local ev
+do
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
                     or ReplicatedStorage:WaitForChild("Remotes", 8)
-local ev        = remotes and (remotes:FindFirstChild("RemoteEvent")
-                    or remotes:WaitForChild("RemoteEvent", 5))
+    local pipeline = remotes and (remotes:FindFirstChild("AnalyticsPipeline")
+                    or remotes:WaitForChild("AnalyticsPipeline", 8))
+    ev = pipeline and (pipeline:FindFirstChild("RemoteEvent")
+                    or pipeline:WaitForChild("RemoteEvent", 8))
+end
 
 if not ev then
     warn("[AC] RemoteEvent not found — aborting")
     return
 end
+print("[AC] RemoteEvent found: "..ev:GetFullName())
 
 do
     local prev = getgenv().RV
