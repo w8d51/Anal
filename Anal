@@ -1,377 +1,423 @@
-local CONFIG = {
-    KEY = "jdsbau",
-    BLOCK_KICK = true,
-    BLOCK_AC_REMOTES = true,
-    BLOCK_AC_ERRORS = true,
-    PROTECT_HUMANOID = true,
-    FAKE_MEMORY = true,
-    RANDOMIZE_PRELOAD = true,
-    AUTO_BYPASS = true,
-    AUTO_REAPPLY_EVERY = 2.0,
-    AUTO_LEARN_AC_REMOTES = true,
+local FE_PATTERNS = {
+    "exploit", "cheat", "detect", "ban", "flag", "validate",
+    "integrity", "security", "anticheat", "ac_", "antilog", "analyticspipeline"
 }
 
+local function suspectName(name)
+    if type(name) ~= "string" then return false end
+    local l = name:lower()
+    for _, pat in ipairs(FE_PATTERNS) do
+        if l:find(pat, 1, true) then return true end
+    end
+    return false
+end
+
 local Players           = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ReplicatedFirst   = game:GetService("ReplicatedFirst")
-local RunService        = game:GetService("RunService")
-local Stats             = game:GetService("Stats")
-local ContentProvider   = game:GetService("ContentProvider")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ScriptContext     = game:GetService("ScriptContext")
 
 local plr = Players.LocalPlayer
-if not plr then repeat task.wait(0.05) until Players.LocalPlayer; plr = Players.LocalPlayer end
-
-local function getEnv() return (getgenv and getgenv()) or _G end
-
-local function safeNewcclosure(f)
-    if type(newcclosure) == "function" then
-        local ok, c = pcall(newcclosure, f)
-        if ok and type(c) == "function" then return c end
-    end
-    return f
+if not plr then
+    repeat task.wait(0.05) until Players.LocalPlayer
+    plr = Players.LocalPlayer
 end
 
-local function getHookFn()
-    if type(hookfunction) == "function" then return hookfunction end
-    local g = getEnv()
-    local o = g.oth
-    if type(o) == "table" and type(o.hook) == "function" then return o.hook end
+local isRunning = true
+local bypassed = false
+
+-- setstackhidden
+local hiddenFn = {}
+getgenv().setstackhidden = getgenv().setstackhidden or function(fn_or_level, hidden)
+    if typeof(hidden) ~= "boolean" then return end
+    local ok, fn = pcall(function()
+        if typeof(fn_or_level) == "number" then
+            return debug.info(fn_or_level + 2, "f")
+        end
+        return fn_or_level
+    end)
+    if ok and fn then
+        hiddenFn[fn] = not hidden
+    end
+end
+local setStackHidden = getgenv().setstackhidden
+
+local TrustedFunctions = setmetatable({}, {__mode = "k"})
+local function trust(fn)
+    if type(fn) == "function" then TrustedFunctions[fn] = true end
+    return fn
+end
+local function isTrusted(fn) return TrustedFunctions[fn] == true end
+
+local function SafeHook(hookfn, ...)
+    local args = {...}
+    local func, inst, mm, detour
+    if hookfn == hookmetamethod then
+        inst, mm, detour = args[1], args[2], args[3]
+    else
+        func, detour = args[1], args[2]
+    end
+    if type(newcclosure) == "function" then
+        local ok, c = pcall(newcclosure, detour)
+        if ok and type(c) == "function" then detour = c end
+    end
+    pcall(setStackHidden, detour, true)
+    local original = nil
+    pcall(function()
+        trust(detour)
+        if hookfn == hookmetamethod then
+            original = hookfn(inst, mm, detour)
+        else
+            original = hookfn(func, detour)
+        end
+    end)
+    return original
+end
+
+local function SafeCall(func, ...)
+    if checkcaller() or type(getthreadidentity) ~= "function" or type(setthreadidentity) ~= "function" then
+        return func(...)
+    end
+    local old = getthreadidentity()
+    if old ~= 2 then setthreadidentity(2) end
+    local results = table.pack(pcall(func, ...))
+    if old ~= 2 then setthreadidentity(old) end
+    if not results[1] then error(results[2], 0) end
+    return table.unpack(results, 2, results.n)
+end
+
+local function findACScript()
+    local direct = ReplicatedFirst:FindFirstChild("LocalScript3")
+    if direct then return direct end
+    for _, v in ipairs(ReplicatedFirst:GetDescendants()) do
+        if v:IsA("LocalScript") and suspectName(v.Name) then
+            return v
+        end
+    end
     return nil
 end
 
-local hookFn = getHookFn()
-
-local STATE = {
-    ac_remotes = {},
-    ac_scripts = {},
-    blocked_kicks = 0,
-    blocked_remotes = 0,
-    disabled_scripts = 0,
-    reapply_count = 0,
-    running = true,
-}
-
-do
-    local prev = getEnv().RV_UI
-    if type(prev) == "table" and type(prev.stop) == "function" then
-        pcall(prev.stop)
+local function findACEvent()
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+                    or ReplicatedStorage:WaitForChild("Remotes", 8)
+    if not remotes then return nil end
+    local candidates = {
+        {"RemoteEvent"},
+        {"AnalyticsPipeline", "RemoteEvent"},
+        {"Anticheat", "RemoteEvent"},
+        {"Antilog", "RemoteEvent"},
+    }
+    for _, path in ipairs(candidates) do
+        local obj = remotes
+        for _, name in ipairs(path) do
+            if obj then obj = obj:FindFirstChild(name) end
+        end
+        if obj and obj:IsA("RemoteEvent") then return obj end
     end
+    for _, v in ipairs(remotes:GetDescendants()) do
+        if v:IsA("RemoteEvent") and suspectName(v.Name) then return v end
+    end
+    return nil
 end
 
-local function isSusRemote(name)
-    local l = name:lower()
-    return l:find("analyticspipeline") or l:find("bac") or l:find("anticheat")
-        or l:find("antilog") or l:find("verify") or l:find("integrity")
-        or l:find("detect") or l:find("flag") or l:find("report")
-        or l:find("ban") or l:find("moderator") or l:find("antilogger")
-        or l:find("ac_") or l:find("handshake")
+local ac_script = findACScript()
+local ac_event = findACEvent()
+
+local kProtectedProperties = { Enabled = true, Disabled = false }
+
+if ac_script then
+    pcall(function()
+        local oldIndex
+        oldIndex = SafeHook(hookmetamethod, ac_script, "__index", function(t, k)
+            if t == ac_script and not checkcaller() and kProtectedProperties[k] ~= nil then
+                return kProtectedProperties[k]
+            end
+            if checkcaller() then return oldIndex(t, k) end
+            return SafeCall(oldIndex, t, k)
+        end)
+    end)
+    pcall(function()
+        local oldNewIndex
+        oldNewIndex = SafeHook(hookmetamethod, ac_script, "__newindex", function(t, k, v)
+            if t == ac_script and not checkcaller() and kProtectedProperties[k] ~= nil then
+                kProtectedProperties[k] = v
+                if k == "Enabled" then kProtectedProperties["Disabled"] = not v end
+                if k == "Disabled" then kProtectedProperties["Enabled"] = not v end
+                return
+            end
+            if checkcaller() then return oldNewIndex(t, k, v) end
+            return SafeCall(oldNewIndex, t, k, v)
+        end)
+    end)
 end
 
-local function isSusScript(v)
-    local l = v:GetFullName():lower()
-    return v.Name == "LocalScript3"
-        or l:find("anticheat") or l:find("antilog")
-        or l:find("clientloader") or l:find("detect")
-        or l:find("guard") or l:find("protect") or l:find("ac_")
-end
+local kSlotMap = {
+    [69] = 2, [138] = 3, [207] = 4,
+    [276] = 5, [345] = 6, [414] = 7,
+}
+local kFilledSub = { 1, 2, 3, 4, 5 }
 
-local function scanAC()
-    for _, root in ipairs({ReplicatedStorage, ReplicatedFirst,
-                           plr:FindFirstChild("PlayerScripts"),
-                           plr:FindFirstChild("PlayerGui")}) do
-        if root then
-            pcall(function()
-                for _, v in ipairs(root:GetDescendants()) do
-                    if v:IsA("RemoteEvent") or v:IsA("RemoteFunction")
-                       or v:IsA("UnreliableRemoteEvent") then
-                        if isSusRemote(v.Name) or isSusRemote(v:GetFullName()) then
-                            STATE.ac_remotes[v] = true
-                        end
-                    elseif v:IsA("LocalScript") and isSusScript(v) then
-                        STATE.ac_scripts[v] = true
-                    end
-                end
-            end)
+local client_id = ""
+local last_fire = tick()
+local expected_interval = 0.6
+local min_interval = 0.25
+local ema_alpha = 0.5
+local samples = 0
+local first_seen = false
+local hijack_ready = false
+
+local function BuildSubTable()
+    local num_empty = math.random(1, 5)
+    local empty_map = { [7] = true }
+    local empty_slots = {7}
+    while #empty_slots < num_empty do
+        local slot = math.random(1, 6)
+        if not empty_map[slot] then
+            empty_map[slot] = true
+            table.insert(empty_slots, slot)
         end
     end
+    table.sort(empty_slots)
+    local result = {}
+    for i = 1, 7 do
+        result[i] = empty_map[i] and {} or kFilledSub
+    end
+    return result, empty_slots
 end
 
-scanAC()
+local function ApplyTransforms(t, mask, empty_slots)
+    local payload = t[1]
+    local outer_index = #payload
+    local inner_index = empty_slots[math.random(1, #empty_slots)]
+    local derived = nil
+    local outer_val = payload[outer_index]
+    if type(outer_val) == "table" and type(inner_index) == "number" then
+        derived = outer_val[inner_index]
+    else
+        for i = outer_index, 1, -1 do
+            if type(payload[i]) == "table" then
+                local candidate = payload[i]
+                if type(inner_index) == "number" and candidate[inner_index] ~= nil then
+                    derived = candidate[inner_index]
+                    break
+                else
+                    derived = candidate
+                    break
+                end
+            end
+        end
+        if derived == nil then derived = {} end
+    end
+    local written = {}
+    for _, value in ipairs(mask) do
+        local slot = kSlotMap[value]
+        if slot and not written[slot] then
+            t[slot] = derived
+            written[slot] = true
+        end
+    end
+    return t
+end
 
-do
-    local oldNamecall
-    local ok = pcall(function()
-        local fn = safeNewcclosure(function(self, ...)
-            local method = (getnamecallmethod and getnamecallmethod()) or ""
-            local m = method:lower()
+local function BuildPayload(challenge, mask)
+    local sub_table, empty_slots = BuildSubTable()
+    local total_idx = math.random(1, 8)
+    local payload = {
+        client_id,
+        buffer and buffer.tostring and buffer.tostring(challenge) or ""
+    }
+    local extra_strings = math.random(0, 2)
+    for _ = 1, extra_strings do
+        payload[#payload + 1] = ""
+    end
+    while #payload < (total_idx - 1) do
+        payload[#payload + 1] = math.random(5, 100000)
+    end
+    payload[#payload + 1] = sub_table
+    local t = { payload, {}, nil, nil, nil, nil, nil }
+    return ApplyTransforms(t, mask, empty_slots)
+end
 
-            if CONFIG.BLOCK_KICK and self == plr and m == "kick" and not checkcaller() then
-                STATE.blocked_kicks += 1
+if ac_event then
+    pcall(function()
+        local oldFireServer = ac_event.FireServer
+        SafeHook(hookfunction, oldFireServer, function(self, ...)
+            if self ~= ac_event then
+                return oldFireServer(self, ...)
+            end
+            local now = tick()
+            local args = {...}
+            if not first_seen then
+                first_seen = true
+                local first_arg = args[1]
+                if type(first_arg) == "table" and #first_arg >= 1
+                   and (type(first_arg[1]) == "string" or type(first_arg[1]) == "number") then
+                    client_id = tostring(first_arg[1])
+                else
+                    client_id = client_id or ""
+                end
+                last_fire = tick()
+                samples = 1
+                hijack_ready = true
+                return SafeCall(oldFireServer, self, ...)
+            end
+            local interval = now - (last_fire or now)
+            if interval > 0 then
+                if samples == 0 then
+                    expected_interval = interval
+                else
+                    expected_interval = ema_alpha * interval + (1 - ema_alpha) * expected_interval
+                end
+                samples = samples + 1
+                if expected_interval < min_interval then
+                    expected_interval = min_interval
+                end
+            end
+            local res = SafeCall(oldFireServer, self, ...)
+            last_fire = tick()
+            return res
+        end)
+    end)
+end
+
+if ac_event and ac_script then
+    task.spawn(function()
+        local deadline = tick() + 10
+        while not hijack_ready and tick() < deadline do
+            task.wait(0.1)
+        end
+        if not hijack_ready then return end
+
+        pcall(function() ac_script.Enabled = false end)
+
+        ac_event.OnClientEvent:Connect(function(...)
+            last_fire = tick()
+            local t = {...}
+            local challenge = t[1]
+            local index = t[2]
+            local mask = t[3]
+            if typeof(challenge) ~= "buffer" or type(index) ~= "number" or type(mask) ~= "table" then
+                return
+            end
+            local payload = BuildPayload(challenge, mask)
+            task.defer(function()
+                local since_last = tick() - (last_fire or 0)
+                local wait_time = expected_interval - since_last
+                if wait_time > 0 then task.wait(wait_time) end
+                pcall(function()
+                    ac_event:FireServer(table.unpack(payload, 1, 5))
+                end)
+                last_fire = tick()
+            end)
+        end)
+
+        bypassed = true
+        getgenv().FallenBypass = { bypassed = true }
+    end)
+end
+
+for _, name in ipairs({"Kick", "kick"}) do
+    pcall(function()
+        local func = plr[name]
+        if type(func) ~= "function" then return end
+        local oldFunc
+        oldFunc = SafeHook(hookfunction, func, function(self, ...)
+            if self == plr and not checkcaller() then
                 return nil
             end
+            return oldFunc(self, ...)
+        end)
+    end)
+end
 
-            if CONFIG.BLOCK_AC_REMOTES and STATE.ac_remotes[self]
-               and (m == "fireserver" or m == "invokeserver") and not checkcaller() then
-                local n = self.Name:lower()
-                if n:find("ban") or n:find("kick") or n:find("antilog")
-                   or n:find("report") or n:find("flag") or n:find("handshake") then
-                    STATE.blocked_remotes += 1
+if type(getconnections) == "function" then
+    pcall(function()
+        for _, conn in ipairs(getconnections(ScriptContext.Error)) do
+            if conn.Function and not isTrusted(conn.Function) then
+                SafeHook(hookfunction, conn.Function, function(...)
                     return nil
-                end
-            end
-
-            return oldNamecall(self, ...)
-        end)
-
-        if type(hookmetamethod) == "function" then
-            oldNamecall = hookmetamethod(game, "__namecall", fn)
-        else
-            local mt = getrawmetatable(game)
-            if type(setreadonly) == "function" then pcall(setreadonly, mt, false) end
-            oldNamecall = hookfunction(rawget(mt, "__namecall"), fn)
-        end
-    end)
-end
-
-if CONFIG.PROTECT_HUMANOID then
-    task.spawn(function()
-        repeat task.wait() until game:IsLoaded()
-        pcall(function()
-            local oldIndex
-            oldIndex = hookmetamethod(game, "__index", safeNewcclosure(function(self, key)
-                if not checkcaller() and key == "PlatformStand"
-                   and typeof(self) == "Instance" and self.ClassName == "Humanoid"
-                   and self.Parent == plr.Character then
-                    return false
-                end
-                return oldIndex(self, key)
-            end))
-        end)
-    end)
-end
-
-task.spawn(function()
-    repeat task.wait() until game:IsLoaded()
-    game.DescendantAdded:Connect(function(descendant)
-        if not (descendant.ClassName:find("Body") and plr.Character
-                and descendant:IsDescendantOf(plr.Character)) then
-            return
-        end
-        pcall(function()
-            local v88
-            v88 = hookmetamethod(descendant, "__index", safeNewcclosure(function(self, ...)
-                if checkcaller() or self ~= descendant then return v88(self, ...) end
-                local ok = pcall(v88, self, ...)
-                if ok then return nil end
-                error("blocked")
-            end))
-        end)
-    end)
-end)
-
-if CONFIG.FAKE_MEMORY and hookFn then
-    task.spawn(function()
-        repeat task.wait() until game:IsLoaded()
-        local run = cloneref(game:GetService("RunService"))
-        local st = cloneref(game:GetService("Stats"))
-        local total = st:GetTotalMemoryUsageMb()
-        local n = 0
-        run.Stepped:Connect(function()
-            n = Random.new():NextNumber(-10, 10)
-        end)
-        pcall(function()
-            hookFn(st.GetTotalMemoryUsageMb, safeNewcclosure(function(p5)
-                if checkcaller() then return total + n end
-                local _ = typeof(p5) ~= "Instance" or p5.ClassName ~= "Stats"
-            end))
-        end)
-    end)
-end
-
-if CONFIG.RANDOMIZE_PRELOAD and hookFn then
-    task.spawn(function()
-        repeat task.wait() until game:IsLoaded()
-        local cp = cloneref(game:GetService("ContentProvider"))
-        local cg = cloneref(game:GetService("CoreGui"))
-        local t3 = {}
-        pcall(function()
-            cp:PreloadAsync({ cg }, function(p)
-                if p:find("rbxassetid://") then return end
-                table.insert(t3, p)
-            end)
-        end)
-        local t4 = {}
-        pcall(function()
-            for _, v in ipairs(game:GetDescendants()) do
-                if v:IsA("ImageLabel") and not (v.Image:find("rbxassetid://") and v:IsDescendantOf(cg)) then
-                    table.insert(t4, v.Image)
-                end
-            end
-        end)
-        local function shuffle(t)
-            local n = #t
-            while n > 0 do
-                local j = math.random(n)
-                t[n], t[j] = t[j], t[n]
-                n = n - 1
-            end
-            return t
-        end
-        pcall(function()
-            local v65
-            v65 = hookFn(cp.PreloadAsync, safeNewcclosure(function(p12, p13, p14)
-                if checkcaller() or typeof(p12) ~= "Instance"
-                   or tostring(p12) ~= "ContentProvider"
-                   or typeof(p13) ~= "table"
-                   or not (table.find(p13, cg) or table.find(p13, game))
-                   or table.find(p13, true) or table.find(p13, false) then
-                    return v65(p12, p13, p14)
-                elseif p13[1] ~= cg then
-                    if p13[1] ~= game then return v65(p12, p13, p14) end
-                    return v65(p12, shuffle(t4), p14)
-                else
-                    return v65(p12, shuffle(t3), p14)
-                end
-            end))
-        end)
-    end)
-end
-
-task.spawn(function()
-    while STATE.running do
-        task.wait(CONFIG.AUTO_REAPPLY_EVERY)
-        if CONFIG.AUTO_LEARN_AC_REMOTES then scanAC() end
-
-        for sc in pairs(STATE.ac_scripts) do
-            if sc and sc.Parent and sc:IsA("LocalScript") and sc.Enabled then
-                pcall(function()
-                    sc.Enabled = false
-                    STATE.disabled_scripts += 1
                 end)
             end
         end
-        STATE.reapply_count += 1
-    end
-end)
-
-local function setStackHidden(fn_or_level, hidden)
-    if type(getgenv().setstackhidden) == "function" then
-        pcall(getgenv().setstackhidden, fn_or_level, hidden)
-    end
+    end)
 end
 
-local function applyProtections()
-    STATE.reapply_count += 1
+do
+    local oldNamecall
+    oldNamecall = SafeHook(hookmetamethod, game, "__namecall", function(self, ...)
+        if not isRunning or checkcaller() then
+            return oldNamecall(self, ...)
+        end
+        local method = getnamecallmethod()
+        if not method then
+            return oldNamecall(self, ...)
+        end
+        local m = method:lower()
 
-    pcall(function()
-        local orig = plr.Kick
-        if type(orig) == "function" and hookFn then
-            local wrapped = safeNewcclosure(function(self, ...)
-                if self == plr and not checkcaller() then
-                    STATE.blocked_kicks += 1
+        if m == "kick" and self == plr then
+            return nil
+        end
+
+        if m == "fireserver" or m == "invokeserver" then
+            if typeof(self) == "Instance" then
+                if suspectName(self.Name) and self ~= ac_event then
                     return nil
                 end
-                return orig(self, ...)
-            end)
-            setStackHidden(wrapped, true)
-            hookFn(orig, wrapped)
-        end
-    end)
-
-    if CONFIG.BLOCK_AC_ERRORS and type(getconnections) == "function" then
-        pcall(function()
-            for _, conn in ipairs(getconnections(ScriptContext.Error)) do
-                if conn and conn.Disable then
-                    pcall(function() conn:Disable() end)
-                end
-            end
-        end)
-    end
-
-    if CONFIG.BLOCK_AC_REMOTES then
-        for remote in pairs(STATE.ac_remotes) do
-            if remote and remote.Parent then
-                local n = remote.Name:lower()
-                if n:find("ban") or n:find("kick") or n:find("antilog")
-                   or n:find("report") or n:find("flag") or n:find("handshake") then
-                    pcall(function()
-                        if remote:IsA("RemoteEvent") then
-                            local orig = remote.FireServer
-                            if type(orig) == "function" and hookFn then
-                                hookFn(orig, safeNewcclosure(function()
-                                    STATE.blocked_remotes += 1
-                                    return nil
-                                end))
-                            end
-                        elseif remote:IsA("RemoteFunction") then
-                            local orig = remote.InvokeServer
-                            if type(orig) == "function" and hookFn then
-                                hookFn(orig, safeNewcclosure(function()
-                                    STATE.blocked_remotes += 1
-                                    return nil
-                                end))
-                            end
-                        end
-                    end)
-                end
             end
         end
-    end
 
-    for sc in pairs(STATE.ac_scripts) do
-        if sc and sc.Parent and sc:IsA("LocalScript") and sc.Enabled then
-            pcall(function()
-                sc.Enabled = false
-                STATE.disabled_scripts += 1
-            end)
-        end
-    end
-
-    if type(getthreads) == "function" then
-        pcall(function()
-            local me = coroutine.running()
-            for _, t in ipairs(getthreads()) do
-                if type(t) == "thread" and t ~= me and coroutine.status(t) ~= "dead" then
-                    local isAC = false
-                    for lvl = 1, 16 do
-                        local ok, s = pcall(debug.info, t, lvl, "s")
-                        if not ok or s == nil then break end
-                        local l = tostring(s):lower()
-                        if l:find("localscript3") or l:find("anticheat")
-                           or l:find("antilog") or l:find("clientloader") then
-                            isAC = true
-                            break
-                        end
-                    end
-                    if isAC then
-                        local killed = pcall(coroutine.close, t)
-                        if not killed and type(task.cancel) == "function" then
-                            pcall(task.cancel, t)
-                        end
-                    end
-                end
-            end
-        end)
-    end
-end
-
-if CONFIG.AUTO_BYPASS then
-    task.spawn(function()
-        repeat task.wait(0.2) until game:IsLoaded()
-        scanAC()
-        applyProtections()
+        return oldNamecall(self, ...)
     end)
 end
 
-task.spawn(function()
-    while STATE.running do
-        task.wait(CONFIG.AUTO_REAPPLY_EVERY)
-        pcall(applyProtections)
+pcall(function()
+    local ctrl = plr.PlayerScripts:FindFirstChild("Controllers")
+    if not ctrl then return end
+
+    local tc = ctrl:FindFirstChild("TimerController")
+    if tc then
+        local ok, tcm = pcall(require, tc)
+        if ok and tcm and type(tcm.SetTimeRemaining) == "function" then
+            local orig = tcm.SetTimeRemaining
+            tcm.SetTimeRemaining = function(self, name, duration, ...)
+                if typeof(duration) ~= "number" then
+                    if typeof(name) == "number" then
+                        duration = name
+                        name = "Timer"
+                    else
+                        return
+                    end
+                end
+                return orig(self, name, duration, ...)
+            end
+        end
+    end
+
+    local fc = ctrl:FindFirstChild("FFlagController")
+    if fc then
+        local ok, fcm = pcall(require, fc)
+        if ok and fcm and type(fcm._Fetch) == "function" then
+            fcm._Fetch = function(self, ...)
+                local res
+                pcall(function()
+                    res = ReplicatedStorage.Remotes.Misc.RequestFFlags:InvokeServer()
+                end)
+                if typeof(res) == "table" then
+                    for i, v in pairs(res) do
+                        pcall(function() self:SetFFlag(i, v) end)
+                    end
+                end
+            end
+        end
     end
 end)
 
-STATE.stop = function()
-    STATE.running = false
-end
-getEnv().RV_UI = STATE
+local unloadHooks = getgenv().unloadHooks or {}
+table.insert(unloadHooks, function()
+    isRunning = false
+    pcall(function()
+        if ac_script then ac_script.Enabled = true end
+        getgenv().FallenBypass = nil
+    end)
+end)
+getgenv().unloadHooks = unloadHooks
