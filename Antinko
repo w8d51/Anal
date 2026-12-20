@@ -2,13 +2,9 @@ print("おっぱいだいすき！")
 
 local CONFIG = {
     SAFE_MODE = false,
-    LEARN_PACKETS = 1,
     REAP_TARGET = "LocalScript3",
     REAP_EVERY = 0.5,
-    RETRY_AFTER = 5,
     KEY = "jdsbau",
-    FIRST_PACKET_TIMEOUT = 10,
-    TIMING_MIMIC = false,
     PROTECT_AC_PROPERTIES = true,
     BLOCK_KICK = true,
     PATCH_CONTROLLERS = true,
@@ -73,30 +69,19 @@ do
     end
 end
 
-local STATE = {
-    phase       = "LEARN",
-    running     = true,
-    mine        = false,
-    first_seen  = false,
-    hijack_ready= false,
-    last_fire   = 0,
-    last_inbound= 0,
-    last_challenge = nil,
-    pending_ours   = nil,
-    template    = nil,
-    known_nonce = {},
-    expected_interval = 0.6,
-    min_interval = 0.25,
-    ema_alpha   = 0.5,
-    samples     = 0,
-    stats = {
-        learned=0, sent=0, fail=0, suppressed=0,
-        inbound=0, gamePackets=0, killed=0, retries=0,
-        blocked_kicks=0,
-    },
-}
-
+-- ACスクリプトの実体を即座に無効化（ただし外部からはEnabled=trueに見せる）
 local kProtectedProperties = { Enabled = true, Disabled = false }
+local reaped_script = false
+
+local function killACScript()
+    if reaped_script or not ac_script then return end
+    reaped_script = true
+    pcall(function()
+        ac_script.Enabled = false
+    end)
+end
+
+killACScript()
 
 local function cipher(s)
     local k = CONFIG.KEY
@@ -126,6 +111,16 @@ local function identityPlain() return string.format(FMT, plr.Name) end
 local function identityField() return cipher(identityPlain()) end
 local function clockField()    return cipher(tostring(workspace:GetServerTimeNow())) end
 
+local STATE = {
+    known_nonce = {},
+    last_challenge = nil,
+    pending_ours = nil,
+    template = nil,
+    mine = false,
+    last_inbound = 0,
+    stats = { sent=0, inbound=0, killed=0, blocked_kicks=0 },
+}
+
 local function deepCopy(v, seen)
     if type(v) ~= "table" then return v end
     seen = seen or {}
@@ -150,35 +145,16 @@ local function classify(v)
 end
 
 local function dissect(a1)
-    local r = {kinds={}, maxKey=0, nonce=nil, nonceSlot=nil, descValue=nil}
+    local r = {kinds={}, maxKey=0, nonce=nil, descValue=nil}
     if type(a1) ~= "table" then return r end
     for k,v in pairs(a1) do
         local kind,val = classify(v)
         r.kinds[k] = kind
         if type(k) == "number" and k > r.maxKey then r.maxKey = k end
-        if kind == "nonce" and r.nonce == nil then r.nonce, r.nonceSlot = val, k end
+        if kind == "nonce" and r.nonce == nil then r.nonce = val end
         if kind == "table" then r.descValue = v end
     end
     return r
-end
-
-local function validate(d, realIndex)
-    local bad, N = {}, d.maxKey
-    if N < 2 then return {"N="..tostring(N).." < 2"} end
-    if d.kinds[N] ~= "table" then
-        bad[#bad+1] = string.format("[%d] descriptor missing", N)
-    end
-    for k = 1, N - 1 do
-        local want
-        if k == realIndex then want = "nonce"
-        elseif k == 1 then want = "identity"
-        elseif k == 2 then want = "clock"
-        else want = "number" end
-        if d.kinds[k] ~= want then
-            bad[#bad+1] = string.format("[%d] want %s got %s", k, want, tostring(d.kinds[k]))
-        end
-    end
-    return bad
 end
 
 local function build(nonce, realIndex)
@@ -200,15 +176,12 @@ local function rawFire(p, N)
     if type(desc1) ~= "table" then desc1 = {} end
     local outer = {p, desc1}
     STATE.mine = true
-    local ok, err = pcall(function()
+    local ok = pcall(function()
         ev:FireServer(table.unpack(outer, 1, 5))
     end)
     STATE.mine = false
     if ok then
         STATE.stats.sent = STATE.stats.sent + 1
-        STATE.last_fire = tick()
-    else
-        STATE.stats.fail = STATE.stats.fail + 1
     end
     return ok
 end
@@ -229,47 +202,10 @@ ev.OnClientEvent:Connect(function(a1, a2, a3)
     local p, N = build(nonce, realIndex)
     STATE.pending_ours = {packet=p, realIndex=realIndex}
 
-    if STATE.phase == "LIVE" then
-        if CONFIG.TIMING_MIMIC then
-            task.defer(function()
-                task.wait(STATE.expected_interval)
-                rawFire(p, N)
-            end)
-        else
-            rawFire(p, N)
-        end
-    end
+    rawFire(p, N)
 end)
 
-local function observe(args)
-    local d = dissect(args[1])
-    STATE.stats.gamePackets = STATE.stats.gamePackets + 1
-
-    if type(d.descValue) == "table" then
-        STATE.template = deepCopy(d.descValue)
-    end
-
-    local realIndex = STATE.pending_ours and STATE.pending_ours.realIndex or nil
-    local gbad = validate(d, realIndex)
-
-    if STATE.phase == "LEARN" then
-        if #gbad > 0 then
-            STATE.stats.learned = 0
-        else
-            STATE.stats.learned = STATE.stats.learned + 1
-            if STATE.stats.learned >= CONFIG.LEARN_PACKETS then
-                STATE.phase = "LIVE"
-                print(string.format("[AC] LIVE | %.3fs | sent=%d",
-                    tick() - _t0, STATE.stats.sent))
-                if ac_script then
-                    pcall(function() ac_script.Enabled = false end)
-                end
-            end
-        end
-    end
-    STATE.pending_ours = nil
-end
-
+-- FireServerの観測（テンプレート学習）
 local oldNamecall
 oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
     local method = getnamecallmethod()
@@ -286,50 +222,19 @@ oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
         return oldNamecall(self, ...)
     end
 
-    if ac_script and self == ac_script and not checkcaller() then
-        if method == "__index" then
-            return kProtectedProperties
-        end
-    end
-
     if m == "fireserver" and self == ev and not STATE.mine and not checkcaller() then
-        local now  = tick()
         local args = table.pack(...)
-
-        if not STATE.first_seen then
-            STATE.first_seen   = true
-            STATE.hijack_ready = true
-            STATE.last_fire    = now
-            STATE.samples      = 1
-        else
-            local interval = now - STATE.last_fire
-            if interval > 0 then
-                if STATE.samples == 0 then
-                    STATE.expected_interval = interval
-                else
-                    STATE.expected_interval = STATE.ema_alpha * interval
-                        + (1 - STATE.ema_alpha) * STATE.expected_interval
-                end
-                STATE.samples = STATE.samples + 1
-                if STATE.expected_interval < STATE.min_interval then
-                    STATE.expected_interval = STATE.min_interval
-                end
-            end
+        local d = dissect(args[1])
+        if type(d.descValue) == "table" then
+            STATE.template = deepCopy(d.descValue)
         end
-
-        local suppress = (STATE.phase == "LIVE")
-        if suppress then
-            STATE.stats.suppressed = STATE.stats.suppressed + 1
-        end
-
-        task.defer(function() pcall(observe, args) end)
-
-        if suppress then return nil end
     end
 
     return oldNamecall(self, ...)
 end))
 
+-- ACスレッドの徹底排除
+local me = coroutine.running()
 local function threadOwner(t)
     for lvl = 1, 32 do
         local ok, s = pcall(debug.info, t, lvl, "s")
@@ -348,11 +253,10 @@ local function threadOwner(t)
     return nil
 end
 
-local me = coroutine.running()
 task.spawn(function()
-    while STATE.running do
+    while true do
         task.wait(CONFIG.REAP_EVERY)
-        if STATE.phase == "LIVE" and type(getthreads) == "function" then
+        if type(getthreads) == "function" then
             local ok, list = pcall(getthreads)
             if ok and type(list) == "table" then
                 local cur = coroutine.running()
@@ -375,31 +279,7 @@ task.spawn(function()
     end
 end)
 
-task.spawn(function()
-    while STATE.running do
-        task.wait(1)
-        if STATE.phase == "LIVE" and STATE.last_challenge
-           and STATE.last_inbound > 0
-           and tick() - STATE.last_inbound > CONFIG.RETRY_AFTER then
-            STATE.stats.retries = STATE.stats.retries + 1
-            local p, N = build(STATE.last_challenge.nonce,
-                              STATE.last_challenge.realIndex)
-            rawFire(p, N)
-            STATE.last_inbound = tick()
-        end
-    end
-end)
-
-task.spawn(function()
-    local deadline = tick() + CONFIG.FIRST_PACKET_TIMEOUT
-    while not STATE.hijack_ready and tick() < deadline do
-        task.wait(0.1)
-    end
-    if not STATE.hijack_ready then
-        warn("[AC] first packet timeout — protocol changed?")
-    end
-end)
-
+-- コントローラーパッチ
 if CONFIG.PATCH_CONTROLLERS then
     pcall(function()
         local ctrl = plr.PlayerScripts:FindFirstChild("Controllers")
@@ -443,13 +323,12 @@ if CONFIG.PATCH_CONTROLLERS then
     end)
 end
 
-STATE.stop = function()
-    STATE.running = false
-    STATE.phase = "LEARN"
-    if ac_script then pcall(function() ac_script.Enabled = true end) end
-    print("[AC] stopped")
-end
-getgenv().RV = STATE
+getgenv().RV = {
+    stop = function()
+        if ac_script then pcall(function() ac_script.Enabled = true end) end
+    end,
+    stats = STATE.stats
+}
 
-print(string.format("[AC] loaded in %.3fs | phase=%s",
-    tick() - _t0, STATE.phase))
+print(string.format("[AC] loaded in %.3fs | reaped=%s",
+    tick() - _t0, tostring(reaped_script)))
