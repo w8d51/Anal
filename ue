@@ -1962,8 +1962,8 @@ function Native.configuration(captures)
                     local started = os.clock()
                     local applied, checked = 0, 0
                     -- Short, predictable batches keep callback-heavy options responsive.
-                    while state.cursor <= #items and applied < 14 and checked < 160
-                        and os.clock()-started < 0.0035 do
+                    while state.cursor <= #items and applied < 28 and checked < 256
+                        and os.clock()-started < 0.003 do
                         if epoch ~= state.generation then break end
                         local item = items[state.cursor]
                         state.cursor += 1
@@ -1983,7 +1983,7 @@ function Native.configuration(captures)
                                 end
                             else
                                 -- Newly created UI may not be registered in the first pass.
-                                item.retryAt = item.retryAt or (os.clock()+0.35)
+                                item.retryAt = item.retryAt or (os.clock()+2.0)
                                 if os.clock() >= item.retryAt then item.done=true end
                             end
                         end
@@ -1997,7 +1997,7 @@ function Native.configuration(captures)
                         end
                         state.items=pending
                         state.cursor=1
-                        if #pending>0 then task.wait(0.025) end
+                        if #pending>0 then task.wait(0.08) end
                     end
                     if #state.items==0 then break end
                     runService.Heartbeat:Wait()
@@ -2148,25 +2148,38 @@ function Native.configuration(captures)
 
                 return value075
             end
+            -- Queue autoload at library registration instead of waiting for all
+            -- lazily-created tabs. The worker retries controls created afterwards.
+            local autoloadQueuedName=nil
+            local autoloadLoading=false
             function configManager:SetLibrary(library)
                 self.Library = library
+                task.defer(function()
+                    if control.stopped or not self.Library then return end
+                    self:LoadAutoloadConfig()
+                end)
             end
             function configManager:LoadAutoloadConfig()
+                if control.stopped or autoloadLoading then return end
                 configManager:CheckFolderTree()
-
-                if isfileFn(self.Folder .. '/settings/autoload.txt') then
-                    local readOk, value084 = pcall(__mue_readfile, self.Folder .. '/settings/autoload.txt')
-                    if not readOk or type(value084) ~= 'string' then
-                        return
+                local autoloadPath=self.Folder .. '/settings/autoload.txt'
+                if not isfileFn(autoloadPath) then return end
+                local readOk,name=pcall(__mue_readfile,autoloadPath)
+                if not readOk or type(name)~='string' then return end
+                name=name:match('^%s*(.-)%s*$')
+                if name=='' or autoloadQueuedName==name then return end
+                autoloadLoading=true
+                local success,errorText=self:Load(name)
+                autoloadLoading=false
+                if not success then
+                    if self.Library and type(self.Library.Notify)=='function' then
+                        self.Library:Notify('Failed to load autoload config: '..tostring(errorText))
                     end
-                    local value085, value086 = self:Load(value084)
-
-                    if not value085 then
-                        return self.Library:Notify('Failed to load autoload config: ' .. value086)
-                    end
-                    if not SILENT then
-                        self.Library:Notify(string.format('Auto load config queued %q', value084))
-                    end
+                    return
+                end
+                autoloadQueuedName=name
+                if not SILENT and self.Library and type(self.Library.Notify)=='function' then
+                    self.Library:Notify(string.format('Auto load config queued %q',name))
                 end
             end
         end
@@ -4340,7 +4353,6 @@ function Native.tabBox(captures)
             -- Only the actual ESP > options tab is eligible; never override appearance.
             if __modESPPanelName=='options'
                 and not tabContainer.__modV24ESPAdded
-                and not (type(__modExistingToggles)=='table' and __modExistingToggles.mod_v19_rank_esp_enabled)
                 and (tostring(__modESPBoxName):find('esp',1,true)
                     or (type(__modExistingToggles)=='table' and (
                         __modExistingToggles.esp_name or __modExistingToggles.esp_box
@@ -4590,9 +4602,23 @@ function Native.tab(captures)
             return group
         end
         local function __modV19GroupESP(group, groupName)
-            -- The ESP controls live in the left ESP tabbox's options pane.
-            -- Groupboxes on the right (override appearance, highlight, etc.)
-            -- must never receive Rank ESP / Glow ESP.
+            -- ESP can also be built using groupboxes instead of the nested Options tabbox.
+            local tabName=tostring(capture07.Text or ''):lower()
+            local boxName=tostring(groupName or ''):lower()
+            if tabName~='esp' or tab.__modV51ESPFallback then return group end
+            if not (boxName:find('options',1,true) or boxName:find('esp',1,true)) then return group end
+            local toggles=capture01.Toggles
+            if type(toggles)=='table' and toggles.mod_v19_rank_esp_enabled then return group end
+            tab.__modV51ESPFallback=true
+            local env=(getgenv and getgenv()) or _G
+            group:AddToggle('mod_v19_rank_esp_enabled',{Text='Rank ESP',Default=false,Callback=function(v)
+                local setter=rawget(env,'__MOD_V19_RANK_SET')
+                if type(setter)=='function' then pcall(setter,v==true) end
+            end})
+            group:AddToggle('mod_v21_glow_esp_enabled',{Text='Glow ESP',Default=false,Callback=function(v)
+                local setter=rawget(env,'__MOD_V21_GLOW_SET')
+                if type(setter)=='function' then pcall(setter,v==true) end
+            end})
             return group
         end
         -- v50: Solix-style automatic map selection in the native Misc tab.
@@ -4822,8 +4848,36 @@ function Native.tab(captures)
             end
             return group
         end
+        -- V51: make native automation settings visible even if the VM skips their controls.
+        local function __modV51MiscAutomation()
+            local title=tostring(capture07.Text or ''):lower()
+            if title~='misc' and title~='miscellaneous' then return end
+            if tab.__modV51MiscAutomationAdded then return end
+            tab.__modV51MiscAutomationAdded=true
+            local env=(getgenv and getgenv()) or _G
+            local box=tab:AddGroupbox({Side=1,Name='Automation'})
+            local function forward(id,value,option)
+                local controls=option and (capture01.Options or rawget(env,'Options'))
+                    or (capture01.Toggles or rawget(env,'Toggles'))
+                local target=type(controls)=='table' and controls[id]
+                if target and type(target.SetValue)=='function' then
+                    pcall(function() target:SetValue(value) end)
+                else
+                    warn('[Mod Automation] Native '..tostring(id)..' is not available yet')
+                end
+            end
+            box:AddToggle('mod_v51_auto_queue_ui',{Text='Auto Queue',Default=false,
+                Callback=function(v) forward('auto_queue_enabled',v==true,false) end})
+            box:AddDropdown('mod_v51_auto_queue_mode_ui',{Text='Queue Mode',Values={'1v1','2v2','3v3','4v4','5v5'},Default='1v1',
+                Callback=function(v) forward('auto_queue_mode',v,true) end})
+            box:AddToggle('mod_v51_auto_ban_ui',{Text='Auto Ban',Default=false,
+                Callback=function(v) forward('autoban_maps',v==true,false) end})
+            box:AddToggle('mod_v51_loadout_ui',{Text='Loadout',Default=false,
+                Callback=function(v) forward('loadout_unrestricted',v==true,false) end})
+        end
         function tab:AddLeftGroupbox(value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = value038 }),value038)
+            __modV51MiscAutomation()
             __modV24EffectsGroup()
             __modV50AutoMapUI()
             -- Auto Queue / Auto Loadout use the original native Misc controls only.
@@ -4849,6 +4903,7 @@ function Native.tab(captures)
                     end
                 end
             end
+            __modV51MiscAutomation()
             __modV24EffectsGroup()
             __modV50AutoMapUI()
             return __modV46ManualRageSelector(__modV19GroupESP(group,value040))
@@ -495959,6 +496014,17 @@ local function __modAntiCounterFollow()
     end
     local function step(serverPhase)
         if stepping or dead or not active then return end
+        -- Rage native movement and Anti Counter must never write the same root.
+        -- Keep the Anti Counter toggle intact; resume when Rage is no longer active.
+        local rageT=control('ragebot_enabled')
+        if env.__MOD_ACTIVE_MODE=='rage' or (rageT and rageT.Value==true) then
+            if trackedRoot then
+                if rootSignal then rootSignal:Disconnect();rootSignal=nil end
+                trackedRoot=nil
+            end
+            releaseReference()
+            return
+        end
         if obstructed() then
             local t=control('mod_anti_counter')
             if t and t.Value and type(t.SetValue)=='function' then t:SetValue(false) end
@@ -496752,7 +496818,7 @@ if not __v19_melee_ok then warn('[Mod Melee Range] '..tostring(__v19_melee_err))
 
 local __anti_counter_ok,__anti_counter_err=pcall(__modAntiCounterFollow)
 if not __anti_counter_ok then warn('[Anti Counter TP] Setup failed: '..tostring(__anti_counter_err)) end
-local __rage_tp_ok, __rage_tp_err = true, nil -- Disable duplicate rage target-follow; native Rage owns teleport
+local __rage_tp_ok, __rage_tp_err = true, nil -- v52: native Rage exclusively owns movement; duplicate follower remains disabled
 if not __rage_tp_ok then warn('[Mod Rage TP] Setup failed:', __rage_tp_err) end
 local __bait_ok, __bait_err = pcall(__modInstallSolixBait)
 if not __bait_ok then warn('[Mod Solix Bait] Setup failed:', __bait_err) end
