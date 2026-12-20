@@ -1,4 +1,4 @@
-print("おっぱいだいすき！")
+local _t0 = tick()
 
 local CONFIG = {
     LEARN_PACKETS = 1,
@@ -17,15 +17,10 @@ local CONFIG = {
     ENABLE_CFRAME_LOCK = true,
 }
 
-local _t0 = tick()
-
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ReplicatedFirst   = game:GetService("ReplicatedFirst")
 local RunService        = game:GetService("RunService")
-local Stats             = game:GetService("Stats")
-local ContentProvider   = game:GetService("ContentProvider")
-local CoreGui           = game:GetService("CoreGui")
 
 local plr = Players.LocalPlayer
 if not plr then repeat task.wait(0.05) until Players.LocalPlayer; plr = Players.LocalPlayer end
@@ -33,16 +28,16 @@ if not plr then repeat task.wait(0.05) until Players.LocalPlayer; plr = Players.
 local function safeNewcclosure(f)
     if type(newcclosure) == "function" then
         local ok, c = pcall(newcclosure, f)
-        if ok then return c end
+        if ok and type(c) == "function" then return c end
     end
     return f
 end
 
 local function getHookFn()
+    if type(hookfunction) == "function" then return hookfunction end
     local g = (getgenv and getgenv()) or _G
     local o = g.oth
     if type(o) == "table" and type(o.hook) == "function" then return o.hook end
-    if type(hookfunction) == "function" then return hookfunction end
     return nil
 end
 
@@ -52,28 +47,32 @@ local function getEnv()
     return (getgenv and getgenv()) or _G
 end
 
+do
+    local env = getEnv()
+    local deadline = tick() + 1.2
+    while tick() < deadline do
+        if rawget(env, "__OokiiTamatamaDeltaRuntime") then break end
+        task.wait(0.05)
+    end
+end
+
 local function ookiiRunning()
     local e = getEnv()
     local rt = rawget(e, "__OokiiTamatamaDeltaRuntime")
     if type(rt) == "table" and rt.Active then return true end
     if rawget(e, "__OokiiTamatamaBundledSource") then return true end
-    if rawget(e, "__OokiiAnalPreloadJob") then return true end
     return false
 end
 
 local OOKII_COEXIST = ookiiRunning()
 
 local ac_script = ReplicatedFirst:FindFirstChild("LocalScript3")
-                    or ReplicatedFirst:WaitForChild("LocalScript3", 4)
 
 local ev
 do
     local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-                    or ReplicatedStorage:WaitForChild("Remotes", 4)
-    local pipeline = remotes and (remotes:FindFirstChild("AnalyticsPipeline")
-                    or remotes:WaitForChild("AnalyticsPipeline", 2))
-    ev = pipeline and (pipeline:FindFirstChild("RemoteEvent")
-                    or pipeline:WaitForChild("RemoteEvent", 2))
+    local pipeline = remotes and remotes:FindFirstChild("AnalyticsPipeline")
+    ev = pipeline and pipeline:FindFirstChild("RemoteEvent")
 end
 
 local hasRivals = (ev ~= nil and ac_script ~= nil)
@@ -100,9 +99,6 @@ local STATE = {
         blocked_kicks=0, blocked_ac=0,
     },
 }
-
-print(string.format("[AC] coexist=%s | mode=%s | rivals=%s",
-    tostring(OOKII_COEXIST), STATE.mode, tostring(hasRivals)))
 
 do
     local prev = getEnv().RV
@@ -314,8 +310,6 @@ local function observe(args)
             STATE.stats.learned = STATE.stats.learned + 1
             if STATE.stats.learned >= CONFIG.LEARN_PACKETS then
                 STATE.phase = "LIVE"
-                print(string.format("[AC] LIVE | %.3fs | sent=%d",
-                    tick() - _t0, STATE.stats.sent))
                 if ac_script then pcall(function() ac_script.Enabled = false end) end
             end
         end
@@ -371,7 +365,6 @@ do
             oldNamecall = hookFn(rawget(mt, "__namecall"), fn)
         end
     end)
-    if not ok or not oldNamecall then warn("[AC] __namecall hook failed") end
 end
 
 local me = coroutine.running()
@@ -459,9 +452,6 @@ if hasRivals then
     task.spawn(function()
         local deadline = tick() + CONFIG.FIRST_PACKET_TIMEOUT
         while not STATE.hijack_ready and tick() < deadline do task.wait(0.1) end
-        if not STATE.hijack_ready then
-            warn("[AC] first packet timeout")
-        end
     end)
 end
 
@@ -508,7 +498,7 @@ if CONFIG.PATCH_CONTROLLERS and hasRivals then
     end)
 end
 
-if CONFIG.ENABLE_ANTILOG and not OOKII_COEXIST then
+if CONFIG.ENABLE_ANTILOG and not OOKII_COEXIST and hookFn then
     task.spawn(function()
         repeat task.wait() until game:IsLoaded()
         local floor = math.floor
@@ -528,15 +518,23 @@ if CONFIG.ENABLE_ANTILOG and not OOKII_COEXIST then
         end
 
         pcall(function()
-            hookFn(getrenv().gcinfo, safeNewcclosure(function() return v19() end))
+            local target = getrenv().gcinfo
+            if type(target) == "function" then
+                hookFn(target, safeNewcclosure(function() return v19() end))
+            end
         end)
 
-        local v20
-        v20 = hookFn(getrenv().collectgarbage, safeNewcclosure(function(_, ...)
-            local v21 = nil
-            local ok = pcall(v20, v21, ...)
-            if ok and v21 == "count" then return v19() else return v20(v21, ...) end
-        end))
+        pcall(function()
+            local target = getrenv().collectgarbage
+            if type(target) == "function" then
+                local v20
+                v20 = hookFn(target, safeNewcclosure(function(_, ...)
+                    local v21 = nil
+                    local ok = pcall(v20, v21, ...)
+                    if ok and v21 == "count" then return v19() else return v20(v21, ...) end
+                end))
+            end
+        end)
 
         RunService.Stepped:Connect(function()
             if acos(cos(pi * n3)) / pi * (n2 * 2) - n2 <= acos(cos(pi * n3 + 0.01)) / pi * (n2 * 2) - n2 then
@@ -562,7 +560,7 @@ if CONFIG.ENABLE_ANTILOG and not OOKII_COEXIST then
     end)
 end
 
-if CONFIG.ENABLE_MEM_FAKE then
+if CONFIG.ENABLE_MEM_FAKE and hookFn then
     task.spawn(function()
         repeat task.wait() until game:IsLoaded()
         local run = cloneref(game:GetService("RunService"))
@@ -593,7 +591,7 @@ if CONFIG.ENABLE_MEM_FAKE then
     end)
 end
 
-if CONFIG.ENABLE_PRELOAD_RANDOM then
+if CONFIG.ENABLE_PRELOAD_RANDOM and hookFn then
     task.spawn(function()
         repeat task.wait() until game:IsLoaded()
         local cp = cloneref(game:GetService("ContentProvider"))
@@ -722,9 +720,5 @@ STATE.stop = function()
     STATE.running = false
     STATE.phase = "LEARN"
     if ac_script then pcall(function() ac_script.Enabled = true end) end
-    print("[AC] stopped")
 end
 getEnv().RV = STATE
-
-print(string.format("[AC] loaded in %.3fs | coexist=%s | mode=%s",
-    tick() - _t0, tostring(OOKII_COEXIST), STATE.mode))
