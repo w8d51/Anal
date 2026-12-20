@@ -264,13 +264,15 @@ local function build(nonce, realIndex)
     return p, N
 end
 
+local origFireServer = ev.FireServer
+
 local function fire(p, N)
     local desc1 = p[N] and p[N][1]
     if type(desc1) ~= "table" then desc1 = {} end
     local outer = {p, desc1}
     STATE.mine = true
     local ok, err = pcall(function()
-        ev:FireServer(table.unpack(outer, 1, 5))
+        origFireServer(ev, table.unpack(outer, 1, 5))
     end)
     STATE.mine = false
     if ok then
@@ -343,16 +345,10 @@ end
 do
     local hook = hookfunction or (getgenv().oth and getgenv().oth.hook)
     if hook then
-        local hook_orig
         local ok = pcall(function()
             local wrapped = newcclosure(function(self, ...)
-                if self ~= ev then
-                    if hook_orig then return hook_orig(self, ...) end
-                    return
-                end
-                if STATE.mine then
-                    if hook_orig then return hook_orig(self, ...) end
-                    return
+                if self ~= ev or STATE.mine then
+                    return origFireServer(self, ...)
                 end
 
                 local now  = tick()
@@ -387,15 +383,14 @@ do
                 task.defer(function() pcall(observe, args) end)
 
                 if suppress then return nil end
-                if hook_orig then return hook_orig(self, ...) end
-                return
+                return origFireServer(self, ...)
             end)
             if type(getgenv().setstackhidden) == "function" then
                 pcall(getgenv().setstackhidden, wrapped, true)
             end
-            hook_orig = hook(ev.FireServer, wrapped)
+            hook(origFireServer, wrapped)
         end)
-        if not ok or not hook_orig then warn("[AC] FireServer hook failed") end
+        if not ok then warn("[AC] FireServer hook failed") end
     end
 end
 
