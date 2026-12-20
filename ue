@@ -73,37 +73,8 @@ local function __modQueueFunction()
         end
     end
 end
--- A small teleport bootstrap replaces the previous 14 MB embedded-source payload.
--- Optional: set this to a direct URL for this exact mod script, hosted by its owner.
--- The source itself is never written to executor workspace files.
-local __modAutoSourceURL = ''
-local __modAutoURLFile = 'ModdedUnnamed/autoload_url.txt'
-local function __modValidSourceURL(url)
-    return type(url)=='string' and #url>8 and #url<2048 and url:match('^https://[%w%.%-]+/') ~= nil
-end
-local function __modReadSourceURL()
-    if type(isfile)=='function' and type(readfile)=='function' then
-        local ok, result=pcall(function()
-            return isfile(__modAutoURLFile) and readfile(__modAutoURLFile) or nil
-        end)
-        if ok and __modValidSourceURL(result) then return result end
-    end
-    return ''
-end
-local function __modWriteSourceURL(url)
-    if not __modValidSourceURL(url) then
-        warn('[Mod Auto Load] Set an HTTPS direct link to the full mod source')
-        return false
-    end
-    if type(makefolder)=='function' then pcall(makefolder,'ModdedUnnamed') end
-    if type(writefile)~='function' then
-        warn('[Mod Auto Load] Cannot persist source URL; writefile unavailable')
-        return false
-    end
-    local ok,err=pcall(writefile,__modAutoURLFile,url)
-    if not ok then warn('[Mod Auto Load] URL save failed: '..tostring(err)) end
-    return ok
-end
+-- Small URL-based bootstrap: do not queue the whole script or save source files.
+-- The URL points at a GitHub Raw file containing this script's current version.
 local __modAutoLoaderPrefix=[==[
 if game.GameId ~= 6035872082 then return end
 local env=(type(getgenv)=='function' and getgenv()) or _G
@@ -140,48 +111,25 @@ while enabled() and os.clock()-started<70 do
         if root~=oldRoot or (oldPos and (pos-oldPos).Magnitude>35) then stable=0 end
         oldRoot,oldPos=root,pos
         if stable==0 then stable=os.clock() end
-        if os.clock()-stable>=6 then break end
+        if os.clock()-stable>=1.5 then break end
     else
         stable=0
         oldRoot,oldPos=nil,nil
     end
     task.wait(0.25)
 end
-if not enabled() or stable==0 or os.clock()-stable<6 then
+if not enabled() or stable==0 or os.clock()-stable<1.5 then
     warn('[Mod Auto Load] Startup postponed: character not stable')
     env.__MOD_AUTOLOAD_BOOT_JOB=nil
     return
 end
 -- Do not simultaneously initialize the VM and a loading screen/teleport.
-task.wait(3)
+task.wait(0.5)
 if not enabled() or env.__MOD_AUTOLOAD_RUNNING_JOB==job then return end
-local source=rawget(env,'__MOD_INITIAL_SOURCE')
--- URL is persisted, not the source. Works even when getgenv resets on teleport.
-local function readSourceURL()
-    if type(isfile)=='function' and type(readfile)=='function' then
-        local ok,res=pcall(function()
-            local path='ModdedUnnamed/autoload_url.txt'
-            return isfile(path) and tostring(readfile(path)):match('^%s*(.-)%s*$') or nil
-        end)
-        if ok and type(res)=='string' and res:match('^https://[%w%.%-]+/') then return res end
-    end
-    return __MOD_BOOT_SOURCE_URL__
-end
--- Executor globals may be cleared on teleport; a source URL is the only
--- cross-server fallback when storing the source in files is forbidden.
-if type(source)~='string' or #source<100000 then
-    local url=readSourceURL()
-    if type(url)=='string' and url:match('^https://') then
-        local ok,result=pcall(function() return game:HttpGet(url) end)
-        if ok and type(result)=='string' and #result>100000 then
-            source=result
-        else
-            warn('[Mod Auto Load] Remote source unavailable: '..tostring(result))
-        end
-    end
-end
-if type(source)~='string' or #source<100000 then
-    warn('[Mod Auto Load] The executor cleared in-memory source on teleport. Configure a source URL for reliable no-file autoload.')
+local url="https://raw.githubusercontent.com/w8d51/Anal/refs/heads/main/ue?t=" .. tostring(os.time())
+local fetchOk,source=pcall(function() return game:HttpGet(url) end)
+if not fetchOk or type(source)~='string' or #source<100000 then
+    warn('[Mod Auto Load] Could not retrieve source from GitHub Raw: '..tostring(fetchOk and 'empty/incomplete body' or source))
     env.__MOD_AUTOLOAD_BOOT_JOB=nil
     return
 end
@@ -197,6 +145,7 @@ local ok,err=pcall(fn)
 if not ok then
     warn('[Mod Auto Load] Startup failed: '..tostring(err))
     env.__MOD_AUTOLOAD_RUNNING_JOB=nil
+    env.__MOD_AUTOLOAD_BOOT_JOB=nil
 end
 ]==]
 local function __modQueueForTeleport()
@@ -207,22 +156,11 @@ local function __modQueueForTeleport()
         warn('[Mod Auto Load] queue_on_teleport unavailable in this executor')
         return false
     end
-    -- Keep the queued payload small (<4 KB), not a copy of the 14 MB VM.
-    local sourceUrl=__modReadSourceURL()
-    if sourceUrl=='' then
-        local transient=rawget(sharedEnv,'__MOD_AUTOLOAD_SOURCE_URL') or __modAutoSourceURL
-        if __modValidSourceURL(transient) then sourceUrl=transient end
-    end
-    if not __modValidSourceURL(sourceUrl) then
-        warn('[Mod Auto Load] Set Source URL in Misc > Auto Load before teleporting')
-        return false
-    end
-    local escaped=string.format('%q',sourceUrl)
-    local payload=__modAutoLoaderPrefix:gsub('__MOD_BOOT_SOURCE_URL__',function() return escaped end,1)
+    local payload=__modAutoLoaderPrefix
     local ok,res=pcall(queue,payload)
     __modTeleportQueued=ok and res~=false
     if not __modTeleportQueued then
-        warn('[Mod Auto Load] Executor rejected teleport bootstrap: '..tostring(res))
+        warn('[Mod Auto Load] Executor rejected lightweight URL bootstrap: '..tostring(res))
     end
     return __modTeleportQueued
 end
@@ -2024,8 +1962,8 @@ function Native.configuration(captures)
                     local started = os.clock()
                     local applied, checked = 0, 0
                     -- Short, predictable batches keep callback-heavy options responsive.
-                    while state.cursor <= #items and applied < 7 and checked < 24
-                        and os.clock()-started < 0.0035 do
+                    while state.cursor <= #items and applied < 5 and checked < 64
+                        and os.clock()-started < 0.004 do
                         if epoch ~= state.generation then break end
                         local item = items[state.cursor]
                         state.cursor += 1
@@ -4649,21 +4587,6 @@ function Native.tab(captures)
         function tab:AddLeftGroupbox(value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = value038 }),value038)
             __modV24EffectsGroup()
-            if type(value038)=='string' and value038:lower()=='auto load' and not tab.__modAutoUrlInputAdded then
-                tab.__modAutoUrlInputAdded=true
-                group:AddInput('mod_autoload_source_url',{
-                    Text='Source URL (HTTPS)',Default=__modReadSourceURL(),Finished=true,
-                    Callback=function(url)
-                        if __modWriteSourceURL(tostring(url)) then
-                            sharedEnv.__MOD_AUTOLOAD_SOURCE_URL=tostring(url)
-                            -- The bootstrap reads the URL file on the next server.
-                            if __modAutoEnabled() and not __modTeleportQueued then
-                                task.defer(__modQueueForTeleport)
-                            end
-                        end
-                    end,
-                })
-            end
             -- Auto Queue / Auto Loadout use the original native Misc controls only.
             return __modV19GroupESP(group,value038)
         end
@@ -496405,7 +496328,7 @@ if not __v19_melee_ok then warn('[Mod Melee Range] '..tostring(__v19_melee_err))
 
 local __anti_counter_ok,__anti_counter_err=pcall(__modAntiCounterFollow)
 if not __anti_counter_ok then warn('[Anti Counter TP] Setup failed: '..tostring(__anti_counter_err)) end
-local __rage_tp_ok, __rage_tp_err = pcall(__modRageAttackStick)
+local __rage_tp_ok, __rage_tp_err = true, nil -- Disable duplicate rage target-follow; native Rage owns teleport
 if not __rage_tp_ok then warn('[Mod Rage TP] Setup failed:', __rage_tp_err) end
 local __bait_ok, __bait_err = pcall(__modInstallSolixBait)
 if not __bait_ok then warn('[Mod Solix Bait] Setup failed:', __bait_err) end
