@@ -4583,11 +4583,124 @@ function Native.tab(captures)
                 table.clear(__modLayoutConnections)
             end)
         end
+        -- V46: Manual Rage player selection placed directly beneath Auto Priority Settings.
+        local function __modV46ManualRageSelector(group)
+            if type(group)~='table' or group.__v46RageSelectorInstalled then return group end
+            group.__v46RageSelectorInstalled=true
+            local original=group.AddDropdown
+            if type(original)~='function' then return group end
+            group.AddDropdown=function(self,id,settings)
+                local native=original(self,id,settings)
+                if id~='ragebot_priority_settings' or self.__v46RagePlayerAdded then return native end
+                self.__v46RagePlayerAdded=true
+                local Players=game:GetService('Players')
+                local me=Players.LocalPlayer
+                local runtime=(getgenv and getgenv()) or _G
+                local selected=nil
+                local updating=false
+                local active=true
+                local lastNames=''
+                local ownDropdown
+                local function readToggle(id)
+                    local all=capture01.Toggles or rawget(runtime,'Toggles')
+                    local t=type(all)=='table' and all[id]
+                    return t and t.Value==true
+                end
+                local function enabled()
+                    return not readToggle('ragebot_priority') and not readToggle('ragebot_priority_notification')
+                end
+                local function isEnemy(player)
+                    if not player or player==me or player.Parent~=Players then return false end
+                    local a=me and me:GetAttribute('TeamID')
+                    local b=player:GetAttribute('TeamID')
+                    if a~=nil and b~=nil then return a~=b end
+                    if me.Team~=nil and player.Team~=nil and me.Team==player.Team then return false end
+                    return true
+                end
+                local function nativeTargets(name)
+                    local opts=capture01.Options or rawget(runtime,'Options')
+                    local d=type(opts)=='table' and opts.ragebot_priority_targets
+                    if d and type(d.SetValue)=='function' then
+                        -- The native priority-target list uses usernames (not display names).
+                        pcall(function() d:SetValue(name and {[name]=true} or {}) end)
+                    end
+                end
+                local function apply(name)
+                    if not enabled() then name=nil end
+                    local target=name and Players:FindFirstChild(name)
+                    if name and not isEnemy(target) then name=nil end
+                    selected=name
+                    runtime.__MOD_MANUAL_RAGE_TARGET=name
+                    nativeTargets(name)
+                end
+                local function refresh()
+                    if not active or not ownDropdown then return end
+                    local pool={}
+                    for _,p in ipairs(Players:GetPlayers()) do
+                        if isEnemy(p) then pool[#pool+1]=p.Name end
+                    end
+                    table.sort(pool)
+                    local key=table.concat(pool,'\0')
+                    if key~=lastNames then
+                        lastNames=key
+                        pcall(function() ownDropdown:SetValues(pool) end)
+                    end
+                    if selected and not table.find(pool,selected) then
+                        apply(nil)
+                        updating=true
+                        pcall(function() ownDropdown:SetValue(nil) end)
+                        updating=false
+                    end
+                    if not enabled() and selected then
+                        apply(nil)
+                        updating=true
+                        pcall(function() ownDropdown:SetValue(nil) end)
+                        updating=false
+                    end
+                    if enabled() and selected then nativeTargets(selected) end
+                end
+                ownDropdown=original(self,'mod_v46_manual_rage_player',{
+                    Text='Rage player setting',Values={},Default=nil,AllowNull=true,Multi=false,
+                    Callback=function(value)
+                        if updating then return end
+                        if not enabled() or (value and not isEnemy(Players:FindFirstChild(value))) then
+                            updating=true
+                            pcall(function() ownDropdown:SetValue(nil) end)
+                            updating=false
+                            apply(nil)
+                            return
+                        end
+                        apply(value)
+                    end,
+                })
+                local connections={}
+                connections[#connections+1]=Players.PlayerAdded:Connect(function() task.defer(refresh) end)
+                connections[#connections+1]=Players.PlayerRemoving:Connect(function() task.defer(refresh) end)
+                for _,id in ipairs({'ragebot_priority','ragebot_priority_notification'}) do
+                    local all=capture01.Toggles or rawget(runtime,'Toggles')
+                    local t=type(all)=='table' and all[id]
+                    if t and type(t.OnChanged)=='function' then t:OnChanged(function() task.defer(refresh) end) end
+                end
+                -- Refresh TeamID changes and newly registered native target controls.
+                task.spawn(function()
+                    while active and typeof(capture13)=='Instance' and capture13.Parent do
+                        refresh()
+                        task.wait(1.2)
+                    end
+                    active=false
+                    if runtime.__MOD_MANUAL_RAGE_TARGET==selected then runtime.__MOD_MANUAL_RAGE_TARGET=nil end
+                    for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+                end)
+                task.defer(refresh)
+                return native
+            end
+            return group
+        end
         function tab:AddLeftGroupbox(value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = value038 }),value038)
             __modV24EffectsGroup()
             -- Auto Queue / Auto Loadout use the original native Misc controls only.
-            return __modV19GroupESP(group,value038)
+            return __modV46ManualRageSelector(__modV19GroupESP(group,value038))
         end
         function tab:AddRightGroupbox(value040)
             local group = __modV18InfoSpoofer(self:AddGroupbox({ Side = 2, Name = value040 }),value040)
@@ -4610,7 +4723,7 @@ function Native.tab(captures)
                 end
             end
             __modV24EffectsGroup()
-            return __modV19GroupESP(group,value040)
+            return __modV46ManualRageSelector(__modV19GroupESP(group,value040))
         end
         function tab:AddLeftTabbox(value042)
             local box=tab:AddTabbox({ Name = value042, Side = 1 })
@@ -494902,20 +495015,19 @@ local function __modModeController()
 end
 
 local function __modRageAttackStick()
-    -- Rage-only adaptation of Ookii Target Stick's follow/reference strategy.
-    -- Do not import its global TP UI, pose sync or velocity override.
     local env=(getgenv and getgenv()) or _G
     local Players=game:GetService('Players')
     local RunService=game:GetService('RunService')
     local me=Players.LocalPlayer
     if not me then return end
-    local live=true
-    local root,ownSignal,target,targetRoot,targetSignal
-    local lastOwn,lastPulse,relative,expires,writing=nil,0,nil,0,false
-    local reference={}
-    local connections={}
-    local function enabled()
-        if not live or env.__MOD_ACTIVE_MODE~='rage' then return false end
+    local active=true
+    local ownRoot, ownSignal, targetRoot, targetPlayer, targetSignal
+    local lastNative, lastPulse, cachedOffset, expiry, applying=nil, 0, nil, 0, false
+    local records={}
+    local clock=os.clock
+    local renderName='ModKiciaAttackTP_'..tostring(me.UserId)
+    local function rageEnabled()
+        if not active or env.__MOD_ACTIVE_MODE~='rage' then return false end
         local toggles=rawget(env,'Toggles')
         local rage=type(toggles)=='table' and rawget(toggles,'ragebot_enabled')
         if not (rage and rage.Value==true) then return false end
@@ -494927,13 +495039,12 @@ local function __modRageAttackStick()
         end
         return true
     end
-    local function valid(p)
+    local function enemyRoot(p)
         if not p or p==me or p.Parent~=Players then return nil end
         local c=p.Character
         local h=c and c:FindFirstChildOfClass('Humanoid')
         local r=c and c:FindFirstChild('HumanoidRootPart')
-        if not (h and h.Health>0 and r and r.Parent and c:IsDescendantOf(workspace)) then return nil end
-        if h:GetState()==Enum.HumanoidStateType.Dead or c:FindFirstChildOfClass('ForceField') then return nil end
+        if not (h and h.Health>0 and r and r.Parent) then return nil end
         local a,b=me:GetAttribute('TeamID'),p:GetAttribute('TeamID')
         if a~=nil and b~=nil and a==b then return nil end
         if a==nil and me.Team and p.Team and me.Team==p.Team then return nil end
@@ -494942,155 +495053,115 @@ local function __modRageAttackStick()
         if ownEnv~=nil and otherEnv~=nil and ownEnv~=otherEnv then return nil end
         return r
     end
-    local function clearReference()
-        local r=reference.Root
-        if r and r.Parent and type(sethiddenproperty)=='function' then
-            local prop=reference.Property
-            local old=reference.Old
-            local handle=reference.Handle
-            pcall(function()
-                if not reference.HasOld and handle then old=handle.new(nil) end
-                if prop then sethiddenproperty(r,prop,old) end
-            end)
+    local function playerMoving()
+        local char=me.Character
+        local hum=char and char:FindFirstChildOfClass('Humanoid')
+        if not hum then return false end
+        local state=hum:GetState()
+        if state==Enum.HumanoidStateType.Jumping or state==Enum.HumanoidStateType.Freefall
+            or state==Enum.HumanoidStateType.Climbing or state==Enum.HumanoidStateType.Swimming then
+            return true
         end
-        reference={}
-    end
-    local function attachReference(myRoot,part)
-        if type(sethiddenproperty)~='function' or not myRoot or not part then return end
-        if reference.Root==myRoot and reference.Part==part then return end
-        clearReference()
-        local handle
-        pcall(function()
-            local scope=type(getgenv)=='function' and getgenv() or _G
-            handle=rawget(scope,'InstanceHandle')
-        end)
-        local function attempt(prop,lib)
-            local old,hasOld
-            if type(gethiddenproperty)=='function' then
-                local ok,v=pcall(gethiddenproperty,myRoot,prop)
-                if ok then old=v;hasOld=true end
-            end
-            local ok=pcall(function() sethiddenproperty(myRoot,prop,lib and lib.new(part) or part) end)
-            if ok then reference={Root=myRoot,Part=part,Property=prop,Old=old,HasOld=hasOld,Handle=lib} end
-            return ok
-        end
-        if not (handle and type(handle.new)=='function' and attempt('PhysicsRepRootRef',handle)) then
-            attempt('PhysicsRepRootPart',nil)
-        end
+        return hum.MoveDirection.Magnitude>0.08
     end
     local function release()
         if targetSignal then targetSignal:Disconnect();targetSignal=nil end
-        target,targetRoot,relative=nil,nil,nil
-        expires=0
+        targetRoot,targetPlayer,cachedOffset=nil,nil,nil
+        expiry=0
         env.__MOD_RAGE_STICK_ACTIVE=false
-        clearReference()
-    end
-    local function moving()
-        local c=me.Character
-        local h=c and c:FindFirstChildOfClass('Humanoid')
-        if not h then return false end
-        local state=h:GetState()
-        return state==Enum.HumanoidStateType.Jumping or state==Enum.HumanoidStateType.Freefall
-            or state==Enum.HumanoidStateType.Climbing or state==Enum.HumanoidStateType.Swimming
-            or h.MoveDirection.Magnitude>0.08
     end
     local function follow()
-        if writing or not targetRoot then return end
-        local now=os.clock()
-        if now>expires or not enabled() then release();return end
-        local r=valid(target)
-        if r~=targetRoot or not root or not root.Parent or not relative then release();return end
-        local h=root.Parent:FindFirstChildOfClass('Humanoid')
-        if not h or h.Health<=0 then release();return end
-        local pose=targetRoot.CFrame*relative
-        local floor=workspace.FallenPartsDestroyHeight
-        if type(floor)=='number' and floor==floor and pose.Position.Y<=floor+7 then release();return end
-        if (pose.Position-root.Position).Magnitude>75 then release();return end
-        writing=true
-        lastOwn=pose
-        local ok=pcall(function() root.CFrame=pose end)
-        writing=false
+        if applying or not targetRoot then return end
+        if clock()>expiry or not rageEnabled() or playerMoving() then release(); return end
+        local root=ownRoot
+        local part=enemyRoot(targetPlayer)
+        if not root or not root.Parent or part~=targetRoot or not cachedOffset then release();return end
+        local humanoid=root.Parent:FindFirstChildOfClass('Humanoid')
+        if not humanoid or humanoid.Health<=0 then release();return end
+        local tcf=part.CFrame
+        local desired=tcf*cachedOffset
+        local limit=workspace.FallenPartsDestroyHeight
+        if type(limit)=='number' and limit==limit and desired.Position.Y<=limit+7 then release();return end
+        if (desired.Position-root.Position).Magnitude>75 then release();return end
+        applying=true
+        env.__MOD_RAGE_STICK_ACTIVE=true
+        local ok=pcall(function()
+            root.CFrame=desired
+        end)
+        applying=false
         if not ok then release() end
     end
-    local function pick(pos)
-        local found,distance=nil,11
+    local function selectAt(position)
+        local nearest,nearDist=nil,10
         for _,p in ipairs(Players:GetPlayers()) do
-            local r=valid(p)
+            local r=enemyRoot(p)
             if r then
-                local d=(r.Position-pos).Magnitude
-                if d<distance then found,distance=p,d end
+                local d=(r.Position-position).Magnitude
+                if d<nearDist then nearest,nearDist=p,d end
             end
         end
-        return found
+        return nearest
     end
-    local function onOwnChanged()
-        if writing or not root or not root.Parent then return end
-        local current=root.CFrame
-        local previous=lastOwn
-        lastOwn=current
-        if not enabled() then release();return end
+    local function nativeMovement()
+        if applying or not ownRoot or not ownRoot.Parent then return end
+        local cf=ownRoot.CFrame
+        local previous=lastNative
+        lastNative=cf
+        if not rageEnabled() then release();return end
         if not previous then return end
-        local delta=(current.Position-previous.Position).Magnitude
-        -- Acquire only after the native Rage has actually teleported near an enemy.
-        -- This prevents an idle player from being dragged toward a stale target.
-        if delta<3.5 or delta>150 then return end
-        local now=os.clock()
-        if now-lastPulse<0.014 then return end
-        local selected=pick(current.Position)
+        local displacement=(cf.Position-previous.Position).Magnitude
+        if playerMoving() then release();return end
+        if displacement<3.5 or displacement>150 then return end
+        local now=clock()
+        if now-lastPulse<0.012 then return end
+        local selected=selectAt(cf.Position)
         if not selected then return end
-        local enemy=valid(selected)
-        if not enemy then return end
+        local r=enemyRoot(selected)
+        if not r then return end
         lastPulse=now
-        if targetRoot~=enemy then
+        env.__MOD_RAGE_ATTACK_UNTIL=now+0.27
+        if r~=targetRoot then
             release()
-            target,targetRoot=selected,enemy
-            targetSignal=enemy:GetPropertyChangedSignal('CFrame'):Connect(follow)
+            targetRoot=r
+            targetPlayer=selected
+            targetSignal=r:GetPropertyChangedSignal('CFrame'):Connect(follow)
         end
-        relative=enemy.CFrame:ToObjectSpace(current)
-        expires=now+0.20
-        env.__MOD_RAGE_ATTACK_UNTIL=now+0.24
-        env.__MOD_RAGE_STICK_ACTIVE=true
-        -- Ookii's replication-root attachment; harmlessly optional on executors
-        -- without hidden-property capabilities.
-        local c=selected.Character
-        local part=c and (c:FindFirstChild('HitboxHead') or c:FindFirstChild('HitboxTorso')) or enemy
-        if not (part and part:IsA('BasePart') and part.Parent) then part=enemy end
-        attachReference(root,part)
+        cachedOffset=r.CFrame:ToObjectSpace(cf)
+        expiry=now+0.19
     end
-    local function bind()
-        local c=me.Character
-        local newRoot=c and c:FindFirstChild('HumanoidRootPart')
-        if newRoot==root then return end
+    local function bindOwn()
+        local character=me.Character
+        local r=character and character:FindFirstChild('HumanoidRootPart')
+        if r==ownRoot then return end
         if ownSignal then ownSignal:Disconnect();ownSignal=nil end
         release()
-        root=newRoot
-        lastOwn=root and root.CFrame or nil
-        if root then ownSignal=root:GetPropertyChangedSignal('CFrame'):Connect(onOwnChanged) end
+        ownRoot=r
+        lastNative=r and r.CFrame or nil
+        if r then ownSignal=r:GetPropertyChangedSignal('CFrame'):Connect(nativeMovement) end
     end
-    connections[#connections+1]=me.CharacterAdded:Connect(function() task.defer(bind) end)
-    connections[#connections+1]=me.CharacterRemoving:Connect(function()
+    records[#records+1]=me.CharacterAdded:Connect(function() task.defer(bindOwn) end)
+    records[#records+1]=me.CharacterRemoving:Connect(function()
         if ownSignal then ownSignal:Disconnect();ownSignal=nil end
-        root=nil;lastOwn=nil;release()
+        ownRoot=nil;lastNative=nil;release()
     end)
-    connections[#connections+1]=RunService.PreSimulation:Connect(function()
-        if not live then return end
-        if not root or not root.Parent then bind() end
+    local function tick()
+        if not active then return end
+        if not ownRoot or not ownRoot.Parent then bindOwn() end
         if targetRoot then follow() end
-    end)
-    connections[#connections+1]=RunService.Heartbeat:Connect(function()
-        if live and targetRoot then follow() end
-    end)
-    bind()
+    end
+    records[#records+1]=RunService.Heartbeat:Connect(tick)
+    bindOwn()
     local function cleanup()
-        if not live then return end
-        live=false
+        if not active then return end
+        active=false
         if ownSignal then ownSignal:Disconnect();ownSignal=nil end
         release()
-        for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+        for _,c in ipairs(records) do pcall(function() c:Disconnect() end) end
+        pcall(function() RunService:UnbindFromRenderStep(renderName) end)
     end
-    local lib=rawget(env,'Library')
-    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
-        lib.ScreenGui.Destroying:Connect(cleanup)
+    local library=rawget(env,'Library')
+    if type(library)=='table' and typeof(library.ScreenGui)=='Instance' then
+        library.ScreenGui.Destroying:Connect(cleanup)
     end
 end
 
@@ -495630,6 +495701,91 @@ local function __modAntiCounterFollow()
     local dead=false
     local lastWarning=0
     local renderName='ModAntiCounterFollow_'..tostring(me.UserId)
+    -- Ookii TP-derived local fighter root and replication-reference management.
+    local fighterController=nil
+    local resolving=false
+    local nextResolve=0
+    local repRoot=nil
+    local repPart=nil
+    local repProperty=nil
+    local repOld=nil
+    local repHasOld=false
+    local repHandle=nil
+    local glueRetry=0
+    local function elevated(fn)
+        local previous=nil
+        if type(getthreadidentity)=='function' then pcall(function() previous=getthreadidentity() end) end
+        if previous~=nil and type(setthreadidentity)=='function' then pcall(setthreadidentity,8) end
+        local ok,result=pcall(fn)
+        if previous~=nil and type(setthreadidentity)=='function' then pcall(setthreadidentity,previous) end
+        return ok and result~=false
+    end
+    local function releaseReference()
+        if repRoot and repRoot.Parent and repProperty and type(sethiddenproperty)=='function' then
+            local r,prop,previous,hasOld,handle=repRoot,repProperty,repOld,repHasOld,repHandle
+            elevated(function()
+                if hasOld then sethiddenproperty(r,prop,previous)
+                elseif handle and type(handle.new)=='function' then sethiddenproperty(r,prop,handle.new(nil)) end
+            end)
+        end
+        repRoot=nil;repPart=nil;repProperty=nil;repOld=nil;repHasOld=false;repHandle=nil
+    end
+    local function resolveLocalRoot(fallback)
+        if not fighterController and not resolving and os.clock()>=nextResolve then
+            nextResolve=os.clock()+0.5
+            resolving=true
+            task.defer(function()
+                local ok,result=pcall(function()
+                    local scripts=me:FindFirstChild('PlayerScripts')
+                    local controllers=scripts and scripts:FindFirstChild('Controllers')
+                    local module=controllers and controllers:FindFirstChild('FighterController')
+                    return module and require(module)
+                end)
+                resolving=false
+                if ok and result and active and not dead then fighterController=result end
+            end)
+        end
+        local fighter=nil
+        pcall(function() fighter=fighterController and fighterController.LocalFighter end)
+        local resolved=fighter and fighter.Entity and fighter.Entity.RootPart
+        if resolved and resolved:IsA('BasePart') and resolved.Parent and me.Character and resolved:IsDescendantOf(me.Character) then
+            return resolved
+        end
+        return fallback
+    end
+    local function syncReference(root,enemy,enemyRoot)
+        if type(sethiddenproperty)~='function' then return end
+        local model=enemy.Character
+        local part=model and (model:FindFirstChild('HitboxHead') or model:FindFirstChild('HitboxTorso')) or enemyRoot
+        if not part or not part:IsA('BasePart') then part=enemyRoot end
+        if repRoot~=root or repPart~=part then releaseReference();glueRetry=0 end
+        if os.clock()<glueRetry then return end
+        local handle=nil
+        pcall(function() handle=rawget(getfenv(),'InstanceHandle') end)
+        if not handle and type(getgenv)=='function' then pcall(function() handle=getgenv().InstanceHandle end) end
+        local function set(prop,lib)
+            local old,hasOld=nil,false
+            if type(gethiddenproperty)=='function' then
+                local ok,v=pcall(gethiddenproperty,root,prop)
+                if ok then old=v;hasOld=true end
+            end
+            local ok=elevated(function()
+                sethiddenproperty(root,prop,lib and lib.new(part) or part)
+            end)
+            if ok then
+                if not repProperty then repProperty=prop;repOld=old;repHasOld=hasOld;repHandle=lib end
+                repRoot=root;repPart=part
+            end
+            return ok
+        end
+        if repRoot==root and repPart==part and repProperty then
+            if elevated(function() sethiddenproperty(root,repProperty,repHandle and repHandle.new(part) or part) end) then return end
+            releaseReference()
+        end
+        if not (handle and type(handle.new)=='function' and set('PhysicsRepRootRef',handle)) then
+            if not set('PhysicsRepRootPart',nil) then glueRetry=os.clock()+0.5 end
+        end
+    end
     local function control(id)
         local all=rawget(env,'Toggles')
         return type(all)=='table' and all[id] or nil
@@ -495642,6 +495798,7 @@ local function __modAntiCounterFollow()
     local function disconnectAll()
         if rootSignal then rootSignal:Disconnect();rootSignal=nil end
         trackedRoot=nil
+        releaseReference()
         for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
         table.clear(connections)
         pcall(function() RunService:UnbindFromRenderStep(renderName) end)
@@ -495684,25 +495841,30 @@ local function __modAntiCounterFollow()
             local char=me.Character
             local root=char and char:FindFirstChild('HumanoidRootPart')
             local hum=char and char:FindFirstChildOfClass('Humanoid')
-            if not (root and root:IsA('BasePart') and hum and hum.Health>0) then return end
+            if not (root and root:IsA('BasePart') and hum and hum.Health>0) then releaseReference();return end
+            root=resolveLocalRoot(root)
             local p=chooseTarget()
-            if not p then return end
+            if not p then releaseReference();return end
             local _,enemyRoot=valid(p)
-            if not enemyRoot then return end
+            if not enemyRoot then releaseReference();return end
             if trackedRoot~=enemyRoot then
                 if rootSignal then rootSignal:Disconnect();rootSignal=nil end
                 trackedRoot=enemyRoot
+                releaseReference()
                 rootSignal=enemyRoot:GetPropertyChangedSignal('CFrame'):Connect(function()
                     if active then step(false) end
                 end)
             end
             local cf=enemyRoot.CFrame
-            root.CFrame=cf
+            -- TP Follow mode: exact target position and rotation (no side offsets).
+            local moved=pcall(function() root.CFrame=cf end)
+            if not moved then pcall(function() char:PivotTo(cf) end) end
             if serverPhase then
+                syncReference(root,p,enemyRoot)
                 local velocity=enemyRoot.AssemblyLinearVelocity
-                if velocity.Magnitude<=500 then root.AssemblyLinearVelocity=velocity end
-                local angular=enemyRoot.AssemblyAngularVelocity
-                if angular.Magnitude<=200 then root.AssemblyAngularVelocity=angular end
+                if velocity.Magnitude==velocity.Magnitude and velocity.Magnitude<=500 then
+                    root.AssemblyLinearVelocity=velocity
+                end
             end
         end)
         stepping=false
@@ -495724,6 +495886,8 @@ local function __modAntiCounterFollow()
         if not active then return end
         connections[#connections+1]=me.CharacterAdded:Connect(function()
             target=nil
+            fighterController=nil
+            releaseReference()
             if active then task.defer(function() step(false) end) end
         end)
         local early=RunService.PreSimulation or RunService.Stepped
@@ -496388,7 +496552,7 @@ if not __v19_melee_ok then warn('[Mod Melee Range] '..tostring(__v19_melee_err))
 
 local __anti_counter_ok,__anti_counter_err=pcall(__modAntiCounterFollow)
 if not __anti_counter_ok then warn('[Anti Counter TP] Setup failed: '..tostring(__anti_counter_err)) end
-local __rage_tp_ok, __rage_tp_err = pcall(__modRageAttackStick)
+local __rage_tp_ok, __rage_tp_err = true, nil -- Disable duplicate rage target-follow; native Rage owns teleport
 if not __rage_tp_ok then warn('[Mod Rage TP] Setup failed:', __rage_tp_err) end
 local __bait_ok, __bait_err = pcall(__modInstallSolixBait)
 if not __bait_ok then warn('[Mod Solix Bait] Setup failed:', __bait_err) end
