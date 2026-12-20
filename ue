@@ -1962,8 +1962,8 @@ function Native.configuration(captures)
                     local started = os.clock()
                     local applied, checked = 0, 0
                     -- Short, predictable batches keep callback-heavy options responsive.
-                    while state.cursor <= #items and applied < 10 and checked < 120
-                        and os.clock()-started < 0.003 do
+                    while state.cursor <= #items and applied < 14 and checked < 160
+                        and os.clock()-started < 0.0035 do
                         if epoch ~= state.generation then break end
                         local item = items[state.cursor]
                         state.cursor += 1
@@ -1983,7 +1983,7 @@ function Native.configuration(captures)
                                 end
                             else
                                 -- Newly created UI may not be registered in the first pass.
-                                item.retryAt = item.retryAt or (os.clock()+0.65)
+                                item.retryAt = item.retryAt or (os.clock()+0.35)
                                 if os.clock() >= item.retryAt then item.done=true end
                             end
                         end
@@ -1997,7 +1997,7 @@ function Native.configuration(captures)
                         end
                         state.items=pending
                         state.cursor=1
-                        if #pending>0 then task.wait(0.04) end
+                        if #pending>0 then task.wait(0.025) end
                     end
                     if #state.items==0 then break end
                     runService.Heartbeat:Wait()
@@ -4133,6 +4133,109 @@ function Native.tabBox(captures)
                             })
                             if type(self.Resize)=='function' then pcall(self.Resize,self) end
                         end
+                        return created
+                    end
+                end
+            end
+            -- V47: Priority is a tabbox pane, not a groupbox. Attach to the native
+            -- Priority pane's dropdown creation so the selector appears in the
+            -- correct position directly below auto priority settings.
+            if type(value015)=='string' and value015:lower()=='priority' then
+                local originalPriorityDropdown=panel.AddDropdown
+                if type(originalPriorityDropdown)=='function' then
+                    panel.AddDropdown=function(self,id,opts)
+                        local created=originalPriorityDropdown(self,id,opts)
+                        if id~='ragebot_priority_settings' or self.__modV47Selector then return created end
+                        self.__modV47Selector=true
+                        local players=game:GetService('Players')
+                        local localPlayer=players.LocalPlayer
+                        local env=(getgenv and getgenv()) or _G
+                        local choice=nil
+                        local uiUpdating=false
+                        local listKey=nil
+                        local alive=true
+                        local selector
+                        local function registries()
+                            return capture01.Toggles or rawget(env,'Toggles') or {},capture01.Options or rawget(env,'Options') or {}
+                        end
+                        local function isAllowed()
+                            local t=registries()
+                            return not (t.ragebot_priority and t.ragebot_priority.Value==true)
+                                and not (t.ragebot_priority_notification and t.ragebot_priority_notification.Value==true)
+                        end
+                        local function enemy(p)
+                            if not p or p==localPlayer or p.Parent~=players then return false end
+                            local myTeam=localPlayer and localPlayer:GetAttribute('TeamID')
+                            local theirTeam=p:GetAttribute('TeamID')
+                            if myTeam~=nil and theirTeam~=nil then return myTeam~=theirTeam end
+                            if localPlayer and localPlayer.Team and p.Team and localPlayer.Team==p.Team then return false end
+                            if localPlayer and not localPlayer.Neutral and not p.Neutral
+                                and localPlayer.TeamColor==p.TeamColor then return false end
+                            return true
+                        end
+                        local function apply(name)
+                            if not isAllowed() or not enemy(name and players:FindFirstChild(name)) then name=nil end
+                            choice=name
+                            env.__MOD_MANUAL_RAGE_TARGET=name
+                            local _,options=registries()
+                            local native=options.ragebot_priority_targets
+                            if native and type(native.SetValue)=='function' then
+                                pcall(function() native:SetValue(name and {[name]=true} or {}) end)
+                            end
+                        end
+                        selector=originalPriorityDropdown(self,'mod_v47_rage_player_setting',{
+                            Text='Rage player setting',Values={},Default=nil,AllowNull=true,Multi=false,
+                            Callback=function(value)
+                                if uiUpdating then return end
+                                if not isAllowed() or (value~=nil and not enemy(players:FindFirstChild(value))) then
+                                    uiUpdating=true
+                                    pcall(function() selector:SetValue(nil) end)
+                                    uiUpdating=false
+                                    apply(nil)
+                                else
+                                    apply(value)
+                                end
+                            end,
+                        })
+                        local function refresh()
+                            if not alive or not selector then return end
+                            local list={}
+                            for _,p in ipairs(players:GetPlayers()) do
+                                if enemy(p) then list[#list+1]=p.Name end
+                            end
+                            table.sort(list)
+                            local key=table.concat(list,'\0')
+                            if key~=listKey then
+                                listKey=key
+                                pcall(function() selector:SetValues(list) end)
+                            end
+                            if choice and (not isAllowed() or not table.find(list,choice)) then
+                                uiUpdating=true
+                                pcall(function() selector:SetValue(nil) end)
+                                uiUpdating=false
+                                apply(nil)
+                            end
+                            if choice and isAllowed() then apply(choice) end
+                        end
+                        local connections={}
+                        connections[#connections+1]=players.PlayerAdded:Connect(function() task.defer(refresh) end)
+                        connections[#connections+1]=players.PlayerRemoving:Connect(function() task.defer(refresh) end)
+                        local toggles=registries()
+                        for _,key in ipairs({'ragebot_priority','ragebot_priority_notification'}) do
+                            local t=toggles[key]
+                            if t and type(t.OnChanged)=='function' then t:OnChanged(function() task.defer(refresh) end) end
+                        end
+                        task.spawn(function()
+                            while alive and typeof(self.Container)=='Instance' and self.Container.Parent do
+                                refresh()
+                                task.wait(1.0)
+                            end
+                            alive=false
+                            if env.__MOD_MANUAL_RAGE_TARGET==choice then env.__MOD_MANUAL_RAGE_TARGET=nil end
+                            for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+                        end)
+                        task.defer(refresh)
+                        if type(self.Resize)=='function' then task.defer(function() pcall(self.Resize,self) end) end
                         return created
                     end
                 end
@@ -495982,8 +496085,7 @@ local function __modManipHeadConsistencyV43()
     end
     update()
 end
-local __manipOkV43,__manipErrV43=pcall(__modManipHeadConsistencyV43)
-if not __manipOkV43 then warn('[Mod Manipulation Head] '..tostring(__manipErrV43)) end
+-- V47: Respect Closest Part and Manipulation independently; no forced-toggle helper.
 __modRestoreAutoToggle()
 __modAutoSourceReady()
 local __modLibrary = rawget(sharedEnv, 'Library')
