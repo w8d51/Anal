@@ -64,7 +64,7 @@ do
 end
 
 if not ev then
-    warn("[AC] RemoteEvent not found at "..table.concat(CONFIG.REMOTE_PATH, ".").." — aborting")
+    warn("[AC] RemoteEvent not found — aborting")
     return
 end
 
@@ -111,60 +111,6 @@ getgenv().setstackhidden = getgenv().setstackhidden or function(fn_or_level, hid
     assert(ok and fn, "invalid argument #1")
     getgenv().__hidden_fns = getgenv().__hidden_fns or {}
     getgenv().__hidden_fns[fn] = not hidden
-end
-
-local function safeHook(hookfn, ...)
-    local args = {...}
-    local func, inst, mm, detour
-    if hookfn == hookmetamethod then
-        inst, mm, detour = args[1], args[2], args[3]
-    else
-        func, detour = args[1], args[2]
-    end
-    local ok, original = pcall(function()
-        if type(newcclosure) == "function" and not iscclosure(detour) then
-            detour = newcclosure(detour)
-        end
-        if type(getgenv().setstackhidden) == "function" then
-            pcall(getgenv().setstackhidden, detour, true)
-        end
-        if hookfn == hookmetamethod then
-            return hookfn(inst, mm, detour)
-        else
-            return hookfn(func, detour)
-        end
-    end)
-    return ok and original or nil
-end
-
-local kProtectedProperties = { Enabled = true, Disabled = false }
-if CONFIG.PROTECT_AC_PROPERTIES and ac_script and type(getrawmetatable) == "function" then
-    pcall(function()
-        local mt = getrawmetatable(ac_script)
-        if not mt then return end
-        local oldidx    = rawget(mt, "__index")
-        local oldnewidx = rawget(mt, "__newindex")
-
-        if type(oldidx) == "function" and type(hookfunction) == "function" then
-            safeHook(hookfunction, oldidx, function(t, k)
-                if t == ac_script and not checkcaller() and kProtectedProperties[k] ~= nil then
-                    return kProtectedProperties[k]
-                end
-                return oldidx(t, k)
-            end)
-        end
-        if type(oldnewidx) == "function" and type(hookfunction) == "function" then
-            safeHook(hookfunction, oldnewidx, function(t, k, v)
-                if t == ac_script and not checkcaller() and kProtectedProperties[k] ~= nil then
-                    kProtectedProperties[k] = v
-                    if k == "Enabled"  then kProtectedProperties.Disabled = not v end
-                    if k == "Disabled" then kProtectedProperties.Enabled  = not v end
-                    return
-                end
-                return oldnewidx(t, k, v)
-            end)
-        end
-    end)
 end
 
 local function cipher(s)
@@ -342,93 +288,62 @@ local function observe(args)
     STATE.pending_ours = nil
 end
 
-do
-    local hook = hookfunction or (getgenv().oth and getgenv().oth.hook)
-    if hook then
-        local ok = pcall(function()
-            local wrapped = newcclosure(function(self, ...)
-                if self ~= ev or STATE.mine then
-                    return origFireServer(self, ...)
-                end
+-- ★ __namecall 単体フック（hookfunctionは使わない）
+if type(hookmetamethod) == "function" then
+    local oldNamecall
+    oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        local method = getnamecallmethod()
+        if method ~= "FireServer" or self ~= ev or STATE.mine then
+            return oldNamecall(self, ...)
+        end
 
-                local now  = tick()
-                local args = table.pack(...)
+        local now  = tick()
+        local args = table.pack(...)
 
-                if not STATE.first_seen then
-                    STATE.first_seen   = true
-                    STATE.hijack_ready = true
-                    STATE.last_fire    = now
-                    STATE.samples      = 1
+        if not STATE.first_seen then
+            STATE.first_seen   = true
+            STATE.hijack_ready = true
+            STATE.last_fire    = now
+            STATE.samples      = 1
+        else
+            local interval = now - STATE.last_fire
+            if interval > 0 then
+                if STATE.samples == 0 then
+                    STATE.expected_interval = interval
                 else
-                    local interval = now - STATE.last_fire
-                    if interval > 0 then
-                        if STATE.samples == 0 then
-                            STATE.expected_interval = interval
-                        else
-                            STATE.expected_interval = STATE.ema_alpha * interval
-                                + (1 - STATE.ema_alpha) * STATE.expected_interval
-                        end
-                        STATE.samples = STATE.samples + 1
-                        if STATE.expected_interval < STATE.min_interval then
-                            STATE.expected_interval = STATE.min_interval
-                        end
-                    end
+                    STATE.expected_interval = STATE.ema_alpha * interval
+                        + (1 - STATE.ema_alpha) * STATE.expected_interval
                 end
-
-                local suppress = (STATE.phase == "LIVE")
-                if suppress then
-                    STATE.stats.suppressed = STATE.stats.suppressed + 1
+                STATE.samples = STATE.samples + 1
+                if STATE.expected_interval < STATE.min_interval then
+                    STATE.expected_interval = STATE.min_interval
                 end
-
-                task.defer(function() pcall(observe, args) end)
-
-                if suppress then return nil end
-                return origFireServer(self, ...)
-            end)
-            if type(getgenv().setstackhidden) == "function" then
-                pcall(getgenv().setstackhidden, wrapped, true)
-            end
-            hook(origFireServer, wrapped)
-        end)
-        if not ok then warn("[AC] FireServer hook failed") end
-    end
-end
-
-if CONFIG.BLOCK_KICK then
-    for _, name in ipairs({"Kick", "kick"}) do
-        pcall(function()
-            local orig = plr[name]
-            if type(orig) ~= "function" then return end
-            local hook = hookfunction or (getgenv().oth and getgenv().oth.hook)
-            if not hook then return end
-            local wrapped = newcclosure(function(self, ...)
-                if self == plr and not checkcaller() then
-                    STATE.stats.blocked_kicks = STATE.stats.blocked_kicks + 1
-                    return nil
-                end
-                return orig(self, ...)
-            end)
-            if type(getgenv().setstackhidden) == "function" then
-                pcall(getgenv().setstackhidden, wrapped, true)
-            end
-            hook(orig, wrapped)
-        end)
-    end
-end
-
-if CONFIG.BLOCK_ERRORS and type(getconnections) == "function" then
-    pcall(function()
-        local hook = hookfunction or (getgenv().oth and getgenv().oth.hook)
-        if not hook then return end
-        for _, conn in ipairs(getconnections(ScriptContext.Error)) do
-            if type(conn.Function) == "function" then
-                hook(conn.Function, newcclosure(function(...)
-                    STATE.stats.blocked_errors = STATE.stats.blocked_errors + 1
-                    return nil
-                end))
             end
         end
-    end)
+
+        local suppress = (STATE.phase == "LIVE")
+        if suppress then
+            STATE.stats.suppressed = STATE.stats.suppressed + 1
+        end
+
+        task.defer(function() pcall(observe, args) end)
+
+        if suppress then return nil end
+        return oldNamecall(self, ...)
+    end))
+end
+
+-- Kick無効化も namecall 側で対処するため hookfunction は使わない
+if CONFIG.BLOCK_KICK and type(hookmetamethod) == "function" then
+    local oldKickNamecall
+    oldKickNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        local method = getnamecallmethod()
+        if (method == "Kick" or method == "kick") and self == plr and not checkcaller() then
+            STATE.stats.blocked_kicks = STATE.stats.blocked_kicks + 1
+            return nil
+        end
+        return oldKickNamecall(self, ...)
+    end))
 end
 
 local me = coroutine.running()
