@@ -494902,19 +494902,20 @@ local function __modModeController()
 end
 
 local function __modRageAttackStick()
+    -- Rage-only adaptation of Ookii Target Stick's follow/reference strategy.
+    -- Do not import its global TP UI, pose sync or velocity override.
     local env=(getgenv and getgenv()) or _G
     local Players=game:GetService('Players')
     local RunService=game:GetService('RunService')
     local me=Players.LocalPlayer
     if not me then return end
-    local active=true
-    local ownRoot, ownSignal, targetRoot, targetPlayer, targetSignal
-    local lastNative, lastPulse, cachedOffset, expiry, applying=nil, 0, nil, 0, false
-    local records={}
-    local clock=os.clock
-    local renderName='ModKiciaAttackTP_'..tostring(me.UserId)
-    local function rageEnabled()
-        if not active or env.__MOD_ACTIVE_MODE~='rage' then return false end
+    local live=true
+    local root,ownSignal,target,targetRoot,targetSignal
+    local lastOwn,lastPulse,relative,expires,writing=nil,0,nil,0,false
+    local reference={}
+    local connections={}
+    local function enabled()
+        if not live or env.__MOD_ACTIVE_MODE~='rage' then return false end
         local toggles=rawget(env,'Toggles')
         local rage=type(toggles)=='table' and rawget(toggles,'ragebot_enabled')
         if not (rage and rage.Value==true) then return false end
@@ -494926,12 +494927,13 @@ local function __modRageAttackStick()
         end
         return true
     end
-    local function enemyRoot(p)
+    local function valid(p)
         if not p or p==me or p.Parent~=Players then return nil end
         local c=p.Character
         local h=c and c:FindFirstChildOfClass('Humanoid')
         local r=c and c:FindFirstChild('HumanoidRootPart')
-        if not (h and h.Health>0 and r and r.Parent) then return nil end
+        if not (h and h.Health>0 and r and r.Parent and c:IsDescendantOf(workspace)) then return nil end
+        if h:GetState()==Enum.HumanoidStateType.Dead or c:FindFirstChildOfClass('ForceField') then return nil end
         local a,b=me:GetAttribute('TeamID'),p:GetAttribute('TeamID')
         if a~=nil and b~=nil and a==b then return nil end
         if a==nil and me.Team and p.Team and me.Team==p.Team then return nil end
@@ -494940,115 +494942,155 @@ local function __modRageAttackStick()
         if ownEnv~=nil and otherEnv~=nil and ownEnv~=otherEnv then return nil end
         return r
     end
-    local function playerMoving()
-        local char=me.Character
-        local hum=char and char:FindFirstChildOfClass('Humanoid')
-        if not hum then return false end
-        local state=hum:GetState()
-        if state==Enum.HumanoidStateType.Jumping or state==Enum.HumanoidStateType.Freefall
-            or state==Enum.HumanoidStateType.Climbing or state==Enum.HumanoidStateType.Swimming then
-            return true
+    local function clearReference()
+        local r=reference.Root
+        if r and r.Parent and type(sethiddenproperty)=='function' then
+            local prop=reference.Property
+            local old=reference.Old
+            local handle=reference.Handle
+            pcall(function()
+                if not reference.HasOld and handle then old=handle.new(nil) end
+                if prop then sethiddenproperty(r,prop,old) end
+            end)
         end
-        return hum.MoveDirection.Magnitude>0.08
+        reference={}
+    end
+    local function attachReference(myRoot,part)
+        if type(sethiddenproperty)~='function' or not myRoot or not part then return end
+        if reference.Root==myRoot and reference.Part==part then return end
+        clearReference()
+        local handle
+        pcall(function()
+            local scope=type(getgenv)=='function' and getgenv() or _G
+            handle=rawget(scope,'InstanceHandle')
+        end)
+        local function attempt(prop,lib)
+            local old,hasOld
+            if type(gethiddenproperty)=='function' then
+                local ok,v=pcall(gethiddenproperty,myRoot,prop)
+                if ok then old=v;hasOld=true end
+            end
+            local ok=pcall(function() sethiddenproperty(myRoot,prop,lib and lib.new(part) or part) end)
+            if ok then reference={Root=myRoot,Part=part,Property=prop,Old=old,HasOld=hasOld,Handle=lib} end
+            return ok
+        end
+        if not (handle and type(handle.new)=='function' and attempt('PhysicsRepRootRef',handle)) then
+            attempt('PhysicsRepRootPart',nil)
+        end
     end
     local function release()
         if targetSignal then targetSignal:Disconnect();targetSignal=nil end
-        targetRoot,targetPlayer,cachedOffset=nil,nil,nil
-        expiry=0
+        target,targetRoot,relative=nil,nil,nil
+        expires=0
         env.__MOD_RAGE_STICK_ACTIVE=false
+        clearReference()
+    end
+    local function moving()
+        local c=me.Character
+        local h=c and c:FindFirstChildOfClass('Humanoid')
+        if not h then return false end
+        local state=h:GetState()
+        return state==Enum.HumanoidStateType.Jumping or state==Enum.HumanoidStateType.Freefall
+            or state==Enum.HumanoidStateType.Climbing or state==Enum.HumanoidStateType.Swimming
+            or h.MoveDirection.Magnitude>0.08
     end
     local function follow()
-        if applying or not targetRoot then return end
-        if clock()>expiry or not rageEnabled() or playerMoving() then release(); return end
-        local root=ownRoot
-        local part=enemyRoot(targetPlayer)
-        if not root or not root.Parent or part~=targetRoot or not cachedOffset then release();return end
-        local humanoid=root.Parent:FindFirstChildOfClass('Humanoid')
-        if not humanoid or humanoid.Health<=0 then release();return end
-        local tcf=part.CFrame
-        local desired=tcf*cachedOffset
-        local limit=workspace.FallenPartsDestroyHeight
-        if type(limit)=='number' and limit==limit and desired.Position.Y<=limit+7 then release();return end
-        if (desired.Position-root.Position).Magnitude>75 then release();return end
-        applying=true
-        env.__MOD_RAGE_STICK_ACTIVE=true
-        local ok=pcall(function()
-            root.CFrame=desired
-        end)
-        applying=false
+        if writing or not targetRoot then return end
+        local now=os.clock()
+        if now>expires or not enabled() then release();return end
+        local r=valid(target)
+        if r~=targetRoot or not root or not root.Parent or not relative then release();return end
+        local h=root.Parent:FindFirstChildOfClass('Humanoid')
+        if not h or h.Health<=0 then release();return end
+        local pose=targetRoot.CFrame*relative
+        local floor=workspace.FallenPartsDestroyHeight
+        if type(floor)=='number' and floor==floor and pose.Position.Y<=floor+7 then release();return end
+        if (pose.Position-root.Position).Magnitude>75 then release();return end
+        writing=true
+        lastOwn=pose
+        local ok=pcall(function() root.CFrame=pose end)
+        writing=false
         if not ok then release() end
     end
-    local function selectAt(position)
-        local nearest,nearDist=nil,10
+    local function pick(pos)
+        local found,distance=nil,11
         for _,p in ipairs(Players:GetPlayers()) do
-            local r=enemyRoot(p)
+            local r=valid(p)
             if r then
-                local d=(r.Position-position).Magnitude
-                if d<nearDist then nearest,nearDist=p,d end
+                local d=(r.Position-pos).Magnitude
+                if d<distance then found,distance=p,d end
             end
         end
-        return nearest
+        return found
     end
-    local function nativeMovement()
-        if applying or not ownRoot or not ownRoot.Parent then return end
-        local cf=ownRoot.CFrame
-        local previous=lastNative
-        lastNative=cf
-        if not rageEnabled() then release();return end
+    local function onOwnChanged()
+        if writing or not root or not root.Parent then return end
+        local current=root.CFrame
+        local previous=lastOwn
+        lastOwn=current
+        if not enabled() then release();return end
         if not previous then return end
-        local displacement=(cf.Position-previous.Position).Magnitude
-        if playerMoving() then release();return end
-        if displacement<3.5 or displacement>150 then return end
-        local now=clock()
-        if now-lastPulse<0.012 then return end
-        local selected=selectAt(cf.Position)
+        local delta=(current.Position-previous.Position).Magnitude
+        -- Acquire only after the native Rage has actually teleported near an enemy.
+        -- This prevents an idle player from being dragged toward a stale target.
+        if delta<3.5 or delta>150 then return end
+        local now=os.clock()
+        if now-lastPulse<0.014 then return end
+        local selected=pick(current.Position)
         if not selected then return end
-        local r=enemyRoot(selected)
-        if not r then return end
+        local enemy=valid(selected)
+        if not enemy then return end
         lastPulse=now
-        env.__MOD_RAGE_ATTACK_UNTIL=now+0.27
-        if r~=targetRoot then
+        if targetRoot~=enemy then
             release()
-            targetRoot=r
-            targetPlayer=selected
-            targetSignal=r:GetPropertyChangedSignal('CFrame'):Connect(follow)
+            target,targetRoot=selected,enemy
+            targetSignal=enemy:GetPropertyChangedSignal('CFrame'):Connect(follow)
         end
-        cachedOffset=r.CFrame:ToObjectSpace(cf)
-        expiry=now+0.19
+        relative=enemy.CFrame:ToObjectSpace(current)
+        expires=now+0.20
+        env.__MOD_RAGE_ATTACK_UNTIL=now+0.24
+        env.__MOD_RAGE_STICK_ACTIVE=true
+        -- Ookii's replication-root attachment; harmlessly optional on executors
+        -- without hidden-property capabilities.
+        local c=selected.Character
+        local part=c and (c:FindFirstChild('HitboxHead') or c:FindFirstChild('HitboxTorso')) or enemy
+        if not (part and part:IsA('BasePart') and part.Parent) then part=enemy end
+        attachReference(root,part)
     end
-    local function bindOwn()
-        local character=me.Character
-        local r=character and character:FindFirstChild('HumanoidRootPart')
-        if r==ownRoot then return end
+    local function bind()
+        local c=me.Character
+        local newRoot=c and c:FindFirstChild('HumanoidRootPart')
+        if newRoot==root then return end
         if ownSignal then ownSignal:Disconnect();ownSignal=nil end
         release()
-        ownRoot=r
-        lastNative=r and r.CFrame or nil
-        if r then ownSignal=r:GetPropertyChangedSignal('CFrame'):Connect(nativeMovement) end
+        root=newRoot
+        lastOwn=root and root.CFrame or nil
+        if root then ownSignal=root:GetPropertyChangedSignal('CFrame'):Connect(onOwnChanged) end
     end
-    records[#records+1]=me.CharacterAdded:Connect(function() task.defer(bindOwn) end)
-    records[#records+1]=me.CharacterRemoving:Connect(function()
+    connections[#connections+1]=me.CharacterAdded:Connect(function() task.defer(bind) end)
+    connections[#connections+1]=me.CharacterRemoving:Connect(function()
         if ownSignal then ownSignal:Disconnect();ownSignal=nil end
-        ownRoot=nil;lastNative=nil;release()
+        root=nil;lastOwn=nil;release()
     end)
-    local function tick()
-        if not active then return end
-        if not ownRoot or not ownRoot.Parent then bindOwn() end
+    connections[#connections+1]=RunService.PreSimulation:Connect(function()
+        if not live then return end
+        if not root or not root.Parent then bind() end
         if targetRoot then follow() end
-    end
-    records[#records+1]=RunService.Heartbeat:Connect(tick)
-    bindOwn()
+    end)
+    connections[#connections+1]=RunService.Heartbeat:Connect(function()
+        if live and targetRoot then follow() end
+    end)
+    bind()
     local function cleanup()
-        if not active then return end
-        active=false
+        if not live then return end
+        live=false
         if ownSignal then ownSignal:Disconnect();ownSignal=nil end
         release()
-        for _,c in ipairs(records) do pcall(function() c:Disconnect() end) end
-        pcall(function() RunService:UnbindFromRenderStep(renderName) end)
+        for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
     end
-    local library=rawget(env,'Library')
-    if type(library)=='table' and typeof(library.ScreenGui)=='Instance' then
-        library.ScreenGui.Destroying:Connect(cleanup)
+    local lib=rawget(env,'Library')
+    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
+        lib.ScreenGui.Destroying:Connect(cleanup)
     end
 end
 
@@ -495721,8 +495763,63 @@ end
 
 local result = runApplication()
 
--- V42: Respect the selected targeting part and Visible Only settings.
--- Do not override aiming settings when Manipulation is toggled.
+-- V43: Improve Head selection consistency without forcing targeting_part.
+-- Closest Part can select torso even when the Head target is requested.
+-- While Manipulation is ON and the *user-selected* part is Head, suspend
+-- Closest Part. Never change Visible Only or the selected targeting part.
+local function __modManipHeadConsistencyV43()
+    local toggles=rawget(sharedEnv,'Toggles')
+    local options=rawget(sharedEnv,'Options')
+    if type(toggles)~='table' or type(options)~='table' then return end
+    local manipulation=rawget(toggles,'silent_manipulation')
+    local closest=rawget(toggles,'silent_closest_part')
+    local part=rawget(options,'targeting_part')
+    if type(manipulation)~='table' or type(closest)~='table' or type(part)~='table' then return end
+    if type(closest.SetValue)~='function' then return end
+    local changedByUs=false
+    local previousClosest=nil
+    local internal=false
+    local alive=true
+    local function setClosest(value)
+        internal=true
+        local ok=pcall(function() closest:SetValue(value) end)
+        internal=false
+        return ok
+    end
+    local function update()
+        if not alive or internal then return end
+        local needHead=(manipulation.Value==true and tostring(part.Value)=='Head')
+        if needHead then
+            if closest.Value==true and not changedByUs then
+                previousClosest=true
+                if setClosest(false) then changedByUs=true end
+            end
+        elseif changedByUs then
+            changedByUs=false
+            if previousClosest==true and closest.Value==false then setClosest(true) end
+            previousClosest=nil
+        end
+    end
+    if type(manipulation.OnChanged)=='function' then manipulation:OnChanged(update) end
+    if type(part.OnChanged)=='function' then part:OnChanged(update) end
+    -- Respect deliberate manual changes to Closest Part while manipulation runs.
+    if type(closest.OnChanged)=='function' then
+        closest:OnChanged(function(v)
+            if not alive or internal then return end
+            if changedByUs then changedByUs=false;previousClosest=nil end
+        end)
+    end
+    local lib=rawget(sharedEnv,'Library')
+    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
+        lib.ScreenGui.Destroying:Connect(function()
+            alive=false
+            if changedByUs and closest.Value==false then setClosest(true) end
+        end)
+    end
+    update()
+end
+local __manipOkV43,__manipErrV43=pcall(__modManipHeadConsistencyV43)
+if not __manipOkV43 then warn('[Mod Manipulation Head] '..tostring(__manipErrV43)) end
 __modRestoreAutoToggle()
 __modAutoSourceReady()
 local __modLibrary = rawget(sharedEnv, 'Library')
@@ -496291,7 +496388,7 @@ if not __v19_melee_ok then warn('[Mod Melee Range] '..tostring(__v19_melee_err))
 
 local __anti_counter_ok,__anti_counter_err=pcall(__modAntiCounterFollow)
 if not __anti_counter_ok then warn('[Anti Counter TP] Setup failed: '..tostring(__anti_counter_err)) end
-local __rage_tp_ok, __rage_tp_err = true, nil -- Disable duplicate rage target-follow; native Rage owns teleport
+local __rage_tp_ok, __rage_tp_err = pcall(__modRageAttackStick)
 if not __rage_tp_ok then warn('[Mod Rage TP] Setup failed:', __rage_tp_err) end
 local __bait_ok, __bait_err = pcall(__modInstallSolixBait)
 if not __bait_ok then warn('[Mod Solix Bait] Setup failed:', __bait_err) end
