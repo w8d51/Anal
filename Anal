@@ -9,12 +9,12 @@ local CONFIG = {
     FIRST_PACKET_TIMEOUT = 15,
     BLOCK_KICK = true,
     PATCH_CONTROLLERS = true,
-    ENABLE_ANTILOG = true,
-    ENABLE_MEM_FAKE = true,
-    ENABLE_PRELOAD_RANDOM = true,
+    ENABLE_ANTILOG = false,
+    ENABLE_MEM_FAKE = false,
+    ENABLE_PRELOAD_RANDOM = false,
     ENABLE_PLATFORM_HIDE = true,
     ENABLE_BODY_HIDE = true,
-    ENABLE_CFRAME_LOCK = true,
+    ENABLE_CFRAME_LOCK = false,
 }
 
 local Players           = game:GetService("Players")
@@ -49,7 +49,7 @@ end
 
 do
     local env = getEnv()
-    local deadline = tick() + 1.2
+    local deadline = tick() + 1.0
     while tick() < deadline do
         if rawget(env, "__OokiiTamatamaDeltaRuntime") then break end
         task.wait(0.05)
@@ -507,23 +507,19 @@ if CONFIG.ENABLE_ANTILOG and not OOKII_COEXIST and hookFn then
         local pi = math.pi
         local n1, n2 = 0, 200
         local t1, t2 = { 0.1, 1 }, { -200, 200 }
-
         while task.wait() and n1 <= gcinfo() do n1 = gcinfo() end
         task.wait(0.3)
-
         local v17 = gcinfo() + n2
         local n3 = 0
         local function v19()
             return floor(v17 + (acos(cos(pi * n3)) / pi * (n2 * 2) - n2))
         end
-
         pcall(function()
             local target = getrenv().gcinfo
             if type(target) == "function" then
                 hookFn(target, safeNewcclosure(function() return v19() end))
             end
         end)
-
         pcall(function()
             local target = getrenv().collectgarbage
             if type(target) == "function" then
@@ -535,7 +531,6 @@ if CONFIG.ENABLE_ANTILOG and not OOKII_COEXIST and hookFn then
                 end))
             end
         end)
-
         RunService.Stepped:Connect(function()
             if acos(cos(pi * n3)) / pi * (n2 * 2) - n2 <= acos(cos(pi * n3 + 0.01)) / pi * (n2 * 2) - n2 then
                 n3 = n3 + 0.01
@@ -543,20 +538,6 @@ if CONFIG.ENABLE_ANTILOG and not OOKII_COEXIST and hookFn then
                 n3 = n3 + 0.07
             end
         end)
-
-        local next_ = next
-        local v25 = t1
-        local key = nil
-        while true do
-            local k, v
-            k, v = next_(t1, key)
-            if k == nil then break end
-            v25[k] = v * 10000
-        end
-        while task.wait(v25) do
-            local _ = math.random(n2 + t2[1], n2 + t2[2])
-            local _ = math.random(v25[1], v25[2]) / 10000
-        end
     end)
 end
 
