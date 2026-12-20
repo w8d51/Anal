@@ -111,20 +111,20 @@ while enabled() and os.clock()-started<70 do
         if root~=oldRoot or (oldPos and (pos-oldPos).Magnitude>35) then stable=0 end
         oldRoot,oldPos=root,pos
         if stable==0 then stable=os.clock() end
-        if os.clock()-stable>=1.5 then break end
+        if os.clock()-stable>=0.6 then break end
     else
         stable=0
         oldRoot,oldPos=nil,nil
     end
     task.wait(0.25)
 end
-if not enabled() or stable==0 or os.clock()-stable<1.5 then
+if not enabled() or stable==0 or os.clock()-stable<0.6 then
     warn('[Mod Auto Load] Startup postponed: character not stable')
     env.__MOD_AUTOLOAD_BOOT_JOB=nil
     return
 end
 -- Do not simultaneously initialize the VM and a loading screen/teleport.
-task.wait(0.5)
+task.wait(0.15)
 if not enabled() or env.__MOD_AUTOLOAD_RUNNING_JOB==job then return end
 local url="https://raw.githubusercontent.com/w8d51/Anal/refs/heads/main/ue?t=" .. tostring(os.time())
 local fetchOk,source=pcall(function() return game:HttpGet(url) end)
@@ -1962,8 +1962,8 @@ function Native.configuration(captures)
                     local started = os.clock()
                     local applied, checked = 0, 0
                     -- Short, predictable batches keep callback-heavy options responsive.
-                    while state.cursor <= #items and applied < 5 and checked < 64
-                        and os.clock()-started < 0.004 do
+                    while state.cursor <= #items and applied < 10 and checked < 120
+                        and os.clock()-started < 0.003 do
                         if epoch ~= state.generation then break end
                         local item = items[state.cursor]
                         state.cursor += 1
@@ -1983,7 +1983,7 @@ function Native.configuration(captures)
                                 end
                             else
                                 -- Newly created UI may not be registered in the first pass.
-                                item.retryAt = item.retryAt or (os.clock()+1.5)
+                                item.retryAt = item.retryAt or (os.clock()+0.65)
                                 if os.clock() >= item.retryAt then item.done=true end
                             end
                         end
@@ -1997,7 +1997,7 @@ function Native.configuration(captures)
                         end
                         state.items=pending
                         state.cursor=1
-                        if #pending>0 then task.wait(0.08) end
+                        if #pending>0 then task.wait(0.04) end
                     end
                     if #state.items==0 then break end
                     runService.Heartbeat:Wait()
@@ -2040,16 +2040,15 @@ function Native.configuration(captures)
                 end
                 -- Stable sort: registered controls first. Priority for ordinary UI values,
                 -- modes last to avoid starting expensive frame loops during config import.
+                for _,item in ipairs(ready) do
+                    local reg=item.saved.type=='Toggle' and toggles or options
+                    local exists=type(reg[item.saved.idx])=='table'
+                    local isMode=modeIds[item.saved.idx]==true
+                    item.priority=(isMode and 4 or 0)+(exists and 0 or 2)
+                end
                 table.sort(ready,function(a,b)
-                    local function priority(item)
-                        local reg=item.saved.type=='Toggle' and toggles or options
-                        local exists=type(reg[item.saved.idx])=='table'
-                        local isMode=modeIds[item.saved.idx]==true
-                        return (isMode and 4 or 0)+(exists and 0 or 2)
-                    end
-                    local pa,pb=priority(a),priority(b)
-                    if pa==pb then return a.saved.idx<b.saved.idx end
-                    return pa<pb
+                    if a.priority==b.priority then return a.saved.idx<b.saved.idx end
+                    return a.priority<b.priority
                 end)
                 configLoadState.generation += 1
                 configLoadState.items = ready
@@ -2166,7 +2165,7 @@ function Native.configuration(captures)
                         return self.Library:Notify('Failed to load autoload config: ' .. value086)
                     end
                     if not SILENT then
-                        self.Library:Notify(string.format('Auto loaded config %q', value084))
+                        self.Library:Notify(string.format('Auto load config queued %q', value084))
                     end
                 end
             end
@@ -495722,44 +495721,8 @@ end
 
 local result = runApplication()
 
-local function __modManipulationStabilityV32()
-    local env=(getgenv and getgenv()) or _G
-    local toggles=rawget(env,'Toggles')
-    local options=rawget(env,'Options')
-    if type(toggles)~='table' or type(options)~='table' then return end
-    local manip=toggles.silent_manipulation
-    if type(manip)~='table' or type(manip.OnChanged)~='function' then return end
-    local savedPart,savedVisible
-    local active=false
-    local function setOption(opt,value)
-        if opt and type(opt.SetValue)=='function' then pcall(opt.SetValue,opt,value) end
-    end
-    local function apply(on)
-        on=on==true
-        if on==active then return end
-        active=on
-        local part=options.targeting_part
-        local visible=toggles.targeting_visibleonly
-        if on then
-            savedPart=part and part.Value or nil
-            savedVisible=visible and visible.Value or nil
-            -- Manipulation should bias the encoded hit toward Head instead of torso.
-            if part then setOption(part,'Head') end
-            -- Let manipulation solve obstructed shots instead of rejecting them before manipulation runs.
-            if visible and visible.Value==true then setOption(visible,false) end
-        else
-            if part and savedPart~=nil then setOption(part,savedPart) end
-            if visible and savedVisible~=nil then setOption(visible,savedVisible) end
-        end
-    end
-    manip:OnChanged(apply)
-    apply(manip.Value)
-    local lib=rawget(env,'Library')
-    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
-        lib.ScreenGui.Destroying:Connect(function() if active then apply(false) end end)
-    end
-end
-pcall(__modManipulationStabilityV32)
+-- V42: Respect the selected targeting part and Visible Only settings.
+-- Do not override aiming settings when Manipulation is toggled.
 __modRestoreAutoToggle()
 __modAutoSourceReady()
 local __modLibrary = rawget(sharedEnv, 'Library')
@@ -496340,7 +496303,8 @@ return result
 
 ]====]
 local __scope = (type(getgenv) == 'function' and getgenv()) or _G
-__scope.__MOD_INITIAL_SOURCE = __antinkoPrelude .. __manualSource
+-- URL-based Auto Load fetches fresh source on teleport. Avoid duplicating the entire ~14MB body at startup.
+__scope.__MOD_INITIAL_SOURCE = nil
 __scope.__MOD_INITIAL_SOURCE_PATH = nil
 local __run, __compileErr = loadstring(__manualSource)
 assert(type(__run) == 'function', __compileErr or 'mod compilation failed')
