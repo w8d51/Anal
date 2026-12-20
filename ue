@@ -496456,15 +496456,15 @@ local function __modV19MeleeRange()
                 and canSee(own,rt.Target,eye,cached.Position) then return cached end
         end
         local nearest,best=nil,math.huge
-        local camera=workspace.CurrentCamera
-        local forward=camera and camera.CFrame.LookVector or ownRoot.CFrame.LookVector
+        -- Omnidirectional melee target search: forward and rear targets use the
+        -- same distance priority, independent of camera/character facing.
         local function consider(model)
             local root=liveRoot(model)
             if not root or model==own then return end
             local delta=root.Position-origin
             local dist=delta.Magnitude
             if dist<0.01 or dist>rt.Range or not canSee(own,model,eye,root.Position+Vector3.new(0,.5,0)) then return end
-            local score=dist+math.max(0,.5-forward:Dot(delta.Unit))*4
+            local score=dist
             if score<best then nearest,best=root,score end
         end
         for _,plr in ipairs(Players:GetPlayers()) do
