@@ -1,5 +1,3 @@
-local _t0 = tick()
-
 local CONFIG = {
     LEARN_PACKETS = 1,
     REAP_TARGET = "LocalScript3",
@@ -12,59 +10,21 @@ local CONFIG = {
     ENABLE_ANTILOG = false,
     ENABLE_MEM_FAKE = false,
     ENABLE_PRELOAD_RANDOM = false,
-    ENABLE_PLATFORM_HIDE = true,
-    ENABLE_BODY_HIDE = true,
+    ENABLE_PLATFORM_HIDE = false,
+    ENABLE_BODY_HIDE = false,
     ENABLE_CFRAME_LOCK = false,
 }
 
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ReplicatedFirst   = game:GetService("ReplicatedFirst")
-local RunService        = game:GetService("RunService")
 
 local plr = Players.LocalPlayer
 if not plr then repeat task.wait(0.05) until Players.LocalPlayer; plr = Players.LocalPlayer end
 
-local function safeNewcclosure(f)
-    if type(newcclosure) == "function" then
-        local ok, c = pcall(newcclosure, f)
-        if ok and type(c) == "function" then return c end
-    end
-    return f
-end
-
-local function getHookFn()
-    if type(hookfunction) == "function" then return hookfunction end
-    local g = (getgenv and getgenv()) or _G
-    local o = g.oth
-    if type(o) == "table" and type(o.hook) == "function" then return o.hook end
-    return nil
-end
-
-local hookFn = getHookFn()
-
 local function getEnv()
     return (getgenv and getgenv()) or _G
 end
-
-do
-    local env = getEnv()
-    local deadline = tick() + 1.0
-    while tick() < deadline do
-        if rawget(env, "__OokiiTamatamaDeltaRuntime") then break end
-        task.wait(0.05)
-    end
-end
-
-local function ookiiRunning()
-    local e = getEnv()
-    local rt = rawget(e, "__OokiiTamatamaDeltaRuntime")
-    if type(rt) == "table" and rt.Active then return true end
-    if rawget(e, "__OokiiTamatamaBundledSource") then return true end
-    return false
-end
-
-local OOKII_COEXIST = ookiiRunning()
 
 local ac_script = ReplicatedFirst:FindFirstChild("LocalScript3")
 
@@ -91,8 +51,6 @@ local STATE = {
     known_nonce  = {},
     ac_remotes   = {},
     ac_scripts   = {},
-    mode         = hasRivals and "RIVALS" or "GENERIC",
-    coexist      = OOKII_COEXIST,
     stats = {
         learned=0, sent=0, fail=0, suppressed=0,
         inbound=0, gamePackets=0, killed=0, retries=0,
@@ -323,7 +281,7 @@ collectAcScripts()
 do
     local oldNamecall
     local ok = pcall(function()
-        local fn = safeNewcclosure(function(self, ...)
+        local fn = newcclosure(function(self, ...)
             local method = (getnamecallmethod and getnamecallmethod()) or ""
             local m = method:lower()
 
@@ -359,10 +317,10 @@ do
 
         if type(hookmetamethod) == "function" then
             oldNamecall = hookmetamethod(game, "__namecall", fn)
-        elseif type(getrawmetatable) == "function" then
+        else
             local mt = getrawmetatable(game)
             if type(setreadonly) == "function" then pcall(setreadonly, mt, false) end
-            oldNamecall = hookFn(rawget(mt, "__namecall"), fn)
+            oldNamecall = hookfunction(rawget(mt, "__namecall"), fn)
         end
     end)
 end
@@ -495,205 +453,6 @@ if CONFIG.PATCH_CONTROLLERS and hasRivals then
                 end
             end
         end
-    end)
-end
-
-if CONFIG.ENABLE_ANTILOG and not OOKII_COEXIST and hookFn then
-    task.spawn(function()
-        repeat task.wait() until game:IsLoaded()
-        local floor = math.floor
-        local cos = math.cos
-        local acos = math.acos
-        local pi = math.pi
-        local n1, n2 = 0, 200
-        local t1, t2 = { 0.1, 1 }, { -200, 200 }
-        while task.wait() and n1 <= gcinfo() do n1 = gcinfo() end
-        task.wait(0.3)
-        local v17 = gcinfo() + n2
-        local n3 = 0
-        local function v19()
-            return floor(v17 + (acos(cos(pi * n3)) / pi * (n2 * 2) - n2))
-        end
-        pcall(function()
-            local target = getrenv().gcinfo
-            if type(target) == "function" then
-                hookFn(target, safeNewcclosure(function() return v19() end))
-            end
-        end)
-        pcall(function()
-            local target = getrenv().collectgarbage
-            if type(target) == "function" then
-                local v20
-                v20 = hookFn(target, safeNewcclosure(function(_, ...)
-                    local v21 = nil
-                    local ok = pcall(v20, v21, ...)
-                    if ok and v21 == "count" then return v19() else return v20(v21, ...) end
-                end))
-            end
-        end)
-        RunService.Stepped:Connect(function()
-            if acos(cos(pi * n3)) / pi * (n2 * 2) - n2 <= acos(cos(pi * n3 + 0.01)) / pi * (n2 * 2) - n2 then
-                n3 = n3 + 0.01
-            else
-                n3 = n3 + 0.07
-            end
-        end)
-    end)
-end
-
-if CONFIG.ENABLE_MEM_FAKE and hookFn then
-    task.spawn(function()
-        repeat task.wait() until game:IsLoaded()
-        local run = cloneref(game:GetService("RunService"))
-        local st = cloneref(game:GetService("Stats"))
-        local total = st:GetTotalMemoryUsageMb()
-        local n = 0
-        run.Stepped:Connect(function() n = Random.new():NextNumber(-10, 10) end)
-        pcall(function()
-            hookFn(st.GetTotalMemoryUsageMb, safeNewcclosure(function(p5)
-                if checkcaller() then return total + n end
-                local _ = typeof(p5) ~= "Instance" or p5.ClassName ~= "Stats"
-            end))
-        end)
-    end)
-    task.spawn(function()
-        repeat task.wait() until game:IsLoaded()
-        local run = cloneref(game:GetService("RunService"))
-        local st = cloneref(game:GetService("Stats"))
-        local mem = st:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag.Gui)
-        local n = 0
-        run.Stepped:Connect(function() n = Random.new():NextNumber(-0.1, 0.1) end)
-        pcall(function()
-            hookFn(st.GetMemoryUsageMbForTag, safeNewcclosure(function(p7)
-                if checkcaller() then return mem + n end
-                local _ = typeof(p7) ~= "Instance" or p7.ClassName ~= "Stats"
-            end))
-        end)
-    end)
-end
-
-if CONFIG.ENABLE_PRELOAD_RANDOM and hookFn then
-    task.spawn(function()
-        repeat task.wait() until game:IsLoaded()
-        local cp = cloneref(game:GetService("ContentProvider"))
-        local cg = cloneref(game:GetService("CoreGui"))
-        local t3 = {}
-        local ok = pcall(function()
-            cp:PreloadAsync({ cg }, function(p)
-                if p:find("rbxassetid://") then return end
-                table.insert(t3, p)
-            end)
-        end)
-        if not ok then return end
-        local t4 = {}
-        local ok2 = pcall(function()
-            for _, v in ipairs(game:GetDescendants()) do
-                if v:IsA("ImageLabel") and not (v.Image:find("rbxassetid://") and v:IsDescendantOf(cg)) then
-                    table.insert(t4, v.Image)
-                end
-            end
-        end)
-        if not ok2 then return end
-        local function shuffle(t)
-            local n = #t
-            while n > 0 do
-                local j = math.random(n)
-                t[n], t[j] = t[j], t[n]
-                n = n - 1
-            end
-            return t
-        end
-        pcall(function()
-            local v65
-            v65 = hookFn(cp.PreloadAsync, safeNewcclosure(function(p12, p13, p14)
-                if checkcaller() or typeof(p12) ~= "Instance"
-                   or tostring(p12) ~= "ContentProvider"
-                   or typeof(p13) ~= "table"
-                   or not (table.find(p13, cg) or table.find(p13, game))
-                   or table.find(p13, true) or table.find(p13, false) then
-                    return v65(p12, p13, p14)
-                elseif p13[1] ~= cg then
-                    if p13[1] ~= game then return v65(p12, p13, p14) end
-                    return v65(p12, shuffle(t4), p14)
-                else
-                    return v65(p12, shuffle(t3), p14)
-                end
-            end))
-        end)
-    end)
-end
-
-if CONFIG.ENABLE_PLATFORM_HIDE then
-    task.spawn(function()
-        repeat task.wait() until game:IsLoaded()
-        pcall(function()
-            local oldIndex
-            oldIndex = hookmetamethod(game, "__index", safeNewcclosure(function(self, key)
-                if not checkcaller() and key == "PlatformStand"
-                   and typeof(self) == "Instance" and self.ClassName == "Humanoid"
-                   and self.Parent == plr.Character then
-                    return false
-                end
-                return oldIndex(self, key)
-            end))
-        end)
-    end)
-end
-
-if CONFIG.ENABLE_BODY_HIDE then
-    task.spawn(function()
-        repeat task.wait() until game:IsLoaded()
-        game.DescendantAdded:Connect(function(descendant)
-            if not (descendant.ClassName:find("Body") and plr.Character
-                    and descendant:IsDescendantOf(plr.Character)) then
-                return
-            end
-            pcall(function()
-                local v88
-                v88 = hookmetamethod(descendant, "__index", safeNewcclosure(function(self, ...)
-                    if checkcaller() or self ~= descendant then return v88(self, ...) end
-                    local ok = pcall(v88, self, ...)
-                    if ok then return nil end
-                    error("blocked")
-                end))
-                local v89
-                v89 = hookmetamethod(descendant, "__namecall", safeNewcclosure(function(self, ...)
-                    if checkcaller() or self ~= descendant then return v89(self, ...) end
-                    local ok = pcall(v89, self, ...)
-                    if ok then return nil end
-                    error("blocked")
-                end))
-            end)
-        end)
-    end)
-end
-
-if CONFIG.ENABLE_CFRAME_LOCK and not OOKII_COEXIST then
-    task.spawn(function()
-        local CFrame_, u82, connection
-        local function bind(char)
-            local hum = char:FindFirstChildOfClass("Humanoid")
-            if not hum then return end
-            local root = hum.RootPart or char:FindFirstChild("HumanoidRootPart")
-            if not root then return end
-            connection = RunService.Heartbeat:Connect(function()
-                if not u82 and root then CFrame_ = root.CFrame end
-            end)
-            root:GetPropertyChangedSignal("CFrame"):Connect(function()
-                u82 = true
-                if CFrame_ then root.CFrame = CFrame_ end
-                RunService.Heartbeat:Wait()
-                u82 = false
-            end)
-            hum.Died:Connect(function() if connection then connection:Disconnect() end end)
-        end
-        plr.CharacterAdded:Connect(function(char)
-            repeat RunService.Heartbeat:Wait() until char:FindFirstChildOfClass("Humanoid")
-            local hum = char:FindFirstChildOfClass("Humanoid")
-            repeat RunService.Heartbeat:Wait() until hum.RootPart or char:FindFirstChild("HumanoidRootPart")
-            bind(char)
-        end)
-        if plr.Character then bind(plr.Character) end
     end)
 end
 
