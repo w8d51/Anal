@@ -4595,6 +4595,29 @@ function Native.tab(captures)
             -- must never receive Rank ESP / Glow ESP.
             return group
         end
+        -- v50: Solix-style automatic map selection in the native Misc tab.
+        local function __modV50AutoMapUI()
+            local title=tostring(capture07.Text or ''):lower()
+            if title~='misc' and title~='miscellaneous' then return end
+            if tab.__modV50AutoMapCreated then return end
+            tab.__modV50AutoMapCreated=true
+            local group=tab:AddGroupbox({Side=2,Name='Auto Map'})
+            local state=(getgenv and getgenv()) or _G
+            local function apply(field,value)
+                local cb=rawget(state,'__MOD_V50_AUTOMAP_SET')
+                if type(cb)=='function' then pcall(cb,field,value) end
+            end
+            group:AddToggle('mod_v50_auto_map_enabled',{
+                Text='Auto Map',Default=false,
+                Callback=function(v) apply('enabled',v==true) end
+            })
+            group:AddDropdown('mod_v50_auto_map_selected',{
+                Text='Preferred Map',
+                Values={'Default','Arena','Backrooms','Baseplate','Battleground','Big Arena','Big Backrooms','Big Crossroads','Big Graveyard','Big Onyx','Big Splash','Big Station','Boss Arena','Bridge','Chess','Construction','Crossroads','Dimension','Docks','Factory','Front','Gate','Gargoyle Tower','Graveyard','Iceberg','Legacy Backrooms','Legacy Battleground','Legacy Big Splash','Legacy Crossroads','Legacy Docks','Legacy Onyx','Legacy Splash','Museum','Obby','Onyx','Playground','Sandbox','Shooting Range','Splash','Spleef','Station','Studio','Village','Westown','Zombie Tower'},
+                Default='Default',AllowNull=false,
+                Callback=function(v) apply('map',v) end
+            })
+        end
         local function __modV24AttachColor(toggle,id,label,color,callback)
             if toggle and type(toggle.AddColorPicker)=='function' then
                 pcall(function()
@@ -4802,6 +4825,7 @@ function Native.tab(captures)
         function tab:AddLeftGroupbox(value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = value038 }),value038)
             __modV24EffectsGroup()
+            __modV50AutoMapUI()
             -- Auto Queue / Auto Loadout use the original native Misc controls only.
             return __modV46ManualRageSelector(__modV19GroupESP(group,value038))
         end
@@ -4826,6 +4850,7 @@ function Native.tab(captures)
                 end
             end
             __modV24EffectsGroup()
+            __modV50AutoMapUI()
             return __modV46ManualRageSelector(__modV19GroupESP(group,value040))
         end
         function tab:AddLeftTabbox(value042)
@@ -496029,6 +496054,96 @@ local function __modAntiCounterFollow()
 end
 
 local result = runApplication()
+
+-- v50: Auto Map, mirrors Solix vote selection when a map ballot is displayed.
+local function __modV50AutoMapRuntime()
+    local env=(getgenv and getgenv()) or _G
+    local players=game:GetService('Players')
+    local rs=game:GetService('ReplicatedStorage')
+    local lp=players.LocalPlayer
+    if not lp then return end
+    local rt={Alive=true,Enabled=false,Map='Default',LastSignature=nil,LastAttempt=0}
+    local previous=rawget(env,'__MOD_V50_AUTOMAP_RUNTIME')
+    if type(previous)=='table' and type(previous.Stop)=='function' then pcall(previous.Stop) end
+    env.__MOD_V50_AUTOMAP_RUNTIME=rt
+    local function visible(inst)
+        local node=inst
+        while node and node~=lp.PlayerGui do
+            if node:IsA('GuiObject') and not node.Visible then return false end
+            if node:IsA('ScreenGui') and not node.Enabled then return false end
+            node=node.Parent
+        end
+        return node==lp.PlayerGui
+    end
+    local function voteRemote()
+        local remotes=rs:FindFirstChild('Remotes')
+        local duels=remotes and remotes:FindFirstChild('Duels')
+        local remote=duels and duels:FindFirstChild('Vote')
+        if remote and remote:IsA('RemoteEvent') then return remote end
+        return nil
+    end
+    local function candidateVisible()
+        local gui=lp:FindFirstChildOfClass('PlayerGui')
+        if not gui then return false end
+        local foundMap=false
+        local foundBallot=false
+        -- Do not vote unless Roblox's own voting interface has this option visible.
+        local seen=0
+        for _,item in ipairs(gui:GetDescendants()) do
+            seen+=1
+            if seen>5000 then break end
+            if item:IsA('TextLabel') or item:IsA('TextButton') then
+                local t=tostring(item.Text or '')
+                if t==rt.Map and visible(item) then foundMap=true end
+                local low=t:lower()
+                if visible(item) and (low:find('vote',1,true) or low:find('map',1,true) or low:find('投票',1,true)) then foundBallot=true end
+            end
+            if foundMap and foundBallot then return true end
+        end
+        return false
+    end
+    local function step()
+        if not rt.Alive or not rt.Enabled or rt.Map=='Default' then return end
+        local remote=voteRemote()
+        if not remote or not candidateVisible() then rt.LastSignature=nil;return end
+        local now=os.clock()
+        local signature=tostring(game.JobId)..'|'..rt.Map
+        if rt.LastSignature==signature and now-rt.LastAttempt<10 then return end
+        rt.LastSignature=signature
+        rt.LastAttempt=now
+        pcall(function() remote:FireServer(rt.Map) end)
+    end
+    function rt.Set(field,value)
+        if field=='enabled' then rt.Enabled=value==true
+        elseif field=='map' and type(value)=='string' then rt.Map=value end
+        rt.LastSignature=nil
+    end
+    function rt.Stop()
+        if not rt.Alive then return end
+        rt.Alive=false
+        if env.__MOD_V50_AUTOMAP_RUNTIME==rt then env.__MOD_V50_AUTOMAP_RUNTIME=nil end
+        if env.__MOD_V50_AUTOMAP_SET==rt.Set then env.__MOD_V50_AUTOMAP_SET=nil end
+    end
+    env.__MOD_V50_AUTOMAP_SET=rt.Set
+    local toggles=rawget(env,'Toggles')
+    local options=rawget(env,'Options')
+    if type(toggles)=='table' and toggles.mod_v50_auto_map_enabled then rt.Set('enabled',toggles.mod_v50_auto_map_enabled.Value) end
+    if type(options)=='table' and options.mod_v50_auto_map_selected then rt.Set('map',options.mod_v50_auto_map_selected.Value) end
+    task.spawn(function()
+        while rt.Alive do
+            pcall(step)
+            task.wait(rt.Enabled and .65 or 2)
+        end
+    end)
+    local lib=rawget(env,'Library')
+    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
+        lib.ScreenGui.Destroying:Connect(function() rt.Stop() end)
+    end
+end
+
+local __v50_map_ok,__v50_map_err=pcall(__modV50AutoMapRuntime)
+if not __v50_map_ok then warn("[Mod Auto Map] "..tostring(__v50_map_err)) end
+
 
 -- Manipulation behavior restored from v40.
 local function __modManipulationStabilityV32()
