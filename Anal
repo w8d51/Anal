@@ -1,5 +1,6 @@
 local CONFIG = {
     LEARN_PACKETS = 1,
+    REAP_TARGET = "LocalScript3",
     REAP_EVERY = 0.5,
     RETRY_AFTER = 5,
     KEY = "jdsbau",
@@ -15,26 +16,74 @@ local ReplicatedFirst   = game:GetService("ReplicatedFirst")
 local plr = Players.LocalPlayer
 if not plr then repeat task.wait(0.05) until Players.LocalPlayer; plr = Players.LocalPlayer end
 
-local ac_script = ReplicatedFirst:FindFirstChild("LocalScript3")
-if not ac_script then return end
-
-local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-local pipeline = remotes and remotes:FindFirstChild("AnalyticsPipeline")
-local ev = pipeline and pipeline:FindFirstChild("RemoteEvent")
-if not ev then return end
-
 local function getEnv() return (getgenv and getgenv()) or _G end
+local function safeNewcclosure(f)
+    if type(newcclosure) == "function" then
+        local ok, c = pcall(newcclosure, f)
+        if ok and type(c) == "function" then return c end
+    end
+    return f
+end
 
 local STATE = {
     phase = "LEARN", running = true, mine = false,
+    first_seen = false, hijack_ready = false,
     last_fire = 0, last_inbound = 0,
     last_challenge = nil, pending_ours = nil, template = nil,
     known_nonce = {},
+    ac_remotes = {},
+    ac_scripts = {},
+    mode = "GENERIC",
 }
+
 do
     local prev = getEnv().RV
     if type(prev) == "table" and type(prev.stop) == "function" then pcall(prev.stop) end
 end
+
+local function collectAc()
+    local function isSus(name)
+        local l = name:lower()
+        return l:find("analyticspipeline") or l:find("bac") or l:find("anticheat")
+            or l:find("antilog") or l:find("verify") or l:find("integrity")
+            or l:find("detect") or l:find("flag") or l:find("report")
+            or l:find("moderator") or l:find("antilogger") or l:find("ac_")
+    end
+    for _, root in ipairs({ReplicatedStorage, ReplicatedFirst,
+                           plr:FindFirstChild("PlayerScripts"),
+                           plr:FindFirstChild("PlayerGui")}) do
+        if root then
+            pcall(function()
+                for _, v in ipairs(root:GetDescendants()) do
+                    if v:IsA("RemoteEvent") or v:IsA("RemoteFunction")
+                       or v:IsA("UnreliableRemoteEvent") then
+                        if isSus(v.Name) or isSus(v:GetFullName()) then
+                            STATE.ac_remotes[v] = true
+                        end
+                    elseif v:IsA("LocalScript") then
+                        local l = v:GetFullName():lower()
+                        if v.Name == "LocalScript3" or l:find("anticheat")
+                           or l:find("antilog") or l:find("clientloader")
+                           or l:find("detect") or l:find("guard")
+                           or l:find("protect") or l:find("ac_") then
+                            STATE.ac_scripts[v] = true
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end
+
+collectAc()
+
+local ac_script = ReplicatedFirst:FindFirstChild("LocalScript3")
+local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+local pipeline = remotes and remotes:FindFirstChild("AnalyticsPipeline")
+local ev = pipeline and pipeline:FindFirstChild("RemoteEvent")
+
+local hasRivals = (ev ~= nil and ac_script ~= nil)
+if hasRivals then STATE.mode = "RIVALS" end
 
 local function cipher(s)
     local k = CONFIG.KEY
@@ -131,30 +180,35 @@ local function build(nonce, realIndex)
 end
 
 local function fire(p, N)
+    if not ev then return false end
     local desc1 = p[N] and p[N][1]
     if type(desc1) ~= "table" then desc1 = {} end
     local outer = {p, desc1}
     STATE.mine = true
-    pcall(function() ev:FireServer(table.unpack(outer, 1, 5)) end)
+    local ok = pcall(function() ev:FireServer(table.unpack(outer, 1, 5)) end)
     STATE.mine = false
-    STATE.last_fire = tick()
+    if ok then STATE.last_fire = tick() end
+    return ok
 end
 
-ev.OnClientEvent:Connect(function(a1, a2)
-    local nonce
-    if typeof(a1) == "buffer" then nonce = buffer.tostring(a1)
-    elseif type(a1) == "string" then nonce = a1 end
-    if not nonce then return end
+if ev then
+    ev.OnClientEvent:Connect(function(a1, a2)
+        local nonce
+        if typeof(a1) == "buffer" then nonce = buffer.tostring(a1)
+        elseif type(a1) == "string" then nonce = a1 end
+        if not nonce then return end
 
-    STATE.known_nonce[nonce] = true
-    STATE.last_inbound = tick()
-    local realIndex = (type(a2) == "number") and a2 or 1
-    STATE.last_challenge = {nonce=nonce, realIndex=realIndex}
-    local p, N = build(nonce, realIndex)
-    STATE.pending_ours = {packet=p, realIndex=realIndex}
+        STATE.known_nonce[nonce] = true
+        STATE.last_inbound = tick()
+        local realIndex = (type(a2) == "number") and a2 or 1
+        STATE.last_challenge = {nonce=nonce, realIndex=realIndex}
 
-    if STATE.phase == "LIVE" then fire(p, N) end
-end)
+        local p, N = build(nonce, realIndex)
+        STATE.pending_ours = {packet=p, realIndex=realIndex}
+
+        if STATE.phase == "LIVE" then fire(p, N) end
+    end)
+end
 
 local function observe(args)
     local d = dissect(args[1])
@@ -170,15 +224,36 @@ end
 do
     local oldNamecall
     local ok = pcall(function()
-        local fn = newcclosure(function(self, ...)
-            local method = getnamecallmethod and getnamecallmethod() or ""
-            if method == "FireServer" and self == ev and not STATE.mine then
+        local fn = safeNewcclosure(function(self, ...)
+            local method = (getnamecallmethod and getnamecallmethod()) or ""
+            local m = method:lower()
+
+            if hasRivals and self == ev and m == "fireserver" and not STATE.mine then
                 local args = table.pack(...)
+                if not STATE.first_seen then
+                    STATE.first_seen = true
+                    STATE.hijack_ready = true
+                end
+                STATE.last_fire = tick()
                 task.defer(function() pcall(observe, args) end)
                 if STATE.phase == "LIVE" then return nil end
             end
+
+            if CONFIG.BLOCK_KICK and self == plr and m == "kick" and not checkcaller() then
+                return nil
+            end
+
+            if STATE.ac_remotes[self] and (m == "fireserver" or m == "invokeserver") and not checkcaller() then
+                local n = self.Name:lower()
+                if n:find("ban") or n:find("kick") or n:find("antilog")
+                   or n:find("report") or n:find("flag") then
+                    return nil
+                end
+            end
+
             return oldNamecall(self, ...)
         end)
+
         if type(hookmetamethod) == "function" then
             oldNamecall = hookmetamethod(game, "__namecall", fn)
         else
@@ -189,9 +264,63 @@ do
     end)
 end
 
+local me = coroutine.running()
+local function threadOwner(t)
+    for lvl = 1, 32 do
+        local ok, s = pcall(debug.info, t, lvl, "s")
+        if not ok or s == nil then break end
+        if type(s) == "string" and s ~= "" then
+            local l = s:lower()
+            if l:find("localscript3") or l:find("clientloader")
+               or l:find("anticheat") or l:find("antilog") or l:find("detect") then
+                return s
+            end
+        end
+    end
+    if type(getscriptfromthread) == "function" then
+        local ok, sc = pcall(getscriptfromthread, t)
+        if ok and typeof(sc) == "Instance" then
+            local n = sc:GetFullName()
+            local l = n:lower()
+            if l:find("localscript3") or l:find("clientloader") or l:find("anticheat") then
+                return n
+            end
+        end
+    end
+    return nil
+end
+
+task.spawn(function()
+    while STATE.running do
+        task.wait(CONFIG.REAP_EVERY)
+        if type(getthreads) == "function" then
+            local ok, list = pcall(getthreads)
+            if ok and type(list) == "table" then
+                local cur = coroutine.running()
+                for _, t in ipairs(list) do
+                    if type(t) == "thread" and t ~= me and t ~= cur
+                       and coroutine.status(t) ~= "dead" then
+                        if threadOwner(t) then
+                            local killed = pcall(coroutine.close, t)
+                            if not killed and type(task.cancel) == "function" then
+                                killed = pcall(task.cancel, t)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
 task.spawn(function()
     while STATE.running do
         task.wait(0.5)
+        for sc in pairs(STATE.ac_scripts) do
+            if sc:IsA("LocalScript") and sc.Enabled then
+                pcall(function() sc.Enabled = false end)
+            end
+        end
         if ac_script and ac_script.Enabled then
             pcall(function() ac_script.Enabled = false end)
         end
@@ -201,7 +330,7 @@ end)
 task.spawn(function()
     while STATE.running do
         task.wait(1)
-        if STATE.phase == "LIVE" and STATE.last_challenge
+        if hasRivals and STATE.phase == "LIVE" and STATE.last_challenge
            and STATE.last_inbound > 0
            and tick() - STATE.last_inbound > CONFIG.RETRY_AFTER then
             local p, N = build(STATE.last_challenge.nonce, STATE.last_challenge.realIndex)
@@ -210,6 +339,46 @@ task.spawn(function()
         end
     end
 end)
+
+if CONFIG.PATCH_CONTROLLERS and hasRivals then
+    pcall(function()
+        local ctrl = plr.PlayerScripts:FindFirstChild("Controllers")
+        if not ctrl then return end
+
+        local tc = ctrl:FindFirstChild("TimerController")
+        if tc then
+            local tcm = require(tc)
+            if tcm and type(tcm.SetTimeRemaining) == "function" then
+                local orig = tcm.SetTimeRemaining
+                tcm.SetTimeRemaining = function(self, name, duration, ...)
+                    if typeof(duration) ~= "number" then
+                        if typeof(name) == "number" then duration = name; name = "Timer"
+                        else return end
+                    end
+                    return orig(self, name, duration, ...)
+                end
+            end
+        end
+
+        local fc = ctrl:FindFirstChild("FFlagController")
+        if fc then
+            local fcm = require(fc)
+            if fcm and type(fcm._Fetch) == "function" then
+                fcm._Fetch = function(self, ...)
+                    local res
+                    pcall(function()
+                        res = ReplicatedStorage.Remotes.Misc.RequestFFlags:InvokeServer()
+                    end)
+                    if typeof(res) == "table" then
+                        for i, v in pairs(res) do
+                            pcall(function() self:SetFFlag(i, v) end)
+                        end
+                    end
+                end
+            end
+        end
+    end)
+end
 
 STATE.stop = function()
     STATE.running = false
