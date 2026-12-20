@@ -496030,62 +496030,45 @@ end
 
 local result = runApplication()
 
--- V43: Improve Head selection consistency without forcing targeting_part.
--- Closest Part can select torso even when the Head target is requested.
--- While Manipulation is ON and the *user-selected* part is Head, suspend
--- Closest Part. Never change Visible Only or the selected targeting part.
-local function __modManipHeadConsistencyV43()
-    local toggles=rawget(sharedEnv,'Toggles')
-    local options=rawget(sharedEnv,'Options')
+-- Manipulation behavior restored from v40.
+local function __modManipulationStabilityV32()
+    local env=(getgenv and getgenv()) or _G
+    local toggles=rawget(env,'Toggles')
+    local options=rawget(env,'Options')
     if type(toggles)~='table' or type(options)~='table' then return end
-    local manipulation=rawget(toggles,'silent_manipulation')
-    local closest=rawget(toggles,'silent_closest_part')
-    local part=rawget(options,'targeting_part')
-    if type(manipulation)~='table' or type(closest)~='table' or type(part)~='table' then return end
-    if type(closest.SetValue)~='function' then return end
-    local changedByUs=false
-    local previousClosest=nil
-    local internal=false
-    local alive=true
-    local function setClosest(value)
-        internal=true
-        local ok=pcall(function() closest:SetValue(value) end)
-        internal=false
-        return ok
+    local manip=toggles.silent_manipulation
+    if type(manip)~='table' or type(manip.OnChanged)~='function' then return end
+    local savedPart,savedVisible
+    local active=false
+    local function setOption(opt,value)
+        if opt and type(opt.SetValue)=='function' then pcall(opt.SetValue,opt,value) end
     end
-    local function update()
-        if not alive or internal then return end
-        local needHead=(manipulation.Value==true and tostring(part.Value)=='Head')
-        if needHead then
-            if closest.Value==true and not changedByUs then
-                previousClosest=true
-                if setClosest(false) then changedByUs=true end
-            end
-        elseif changedByUs then
-            changedByUs=false
-            if previousClosest==true and closest.Value==false then setClosest(true) end
-            previousClosest=nil
+    local function apply(on)
+        on=on==true
+        if on==active then return end
+        active=on
+        local part=options.targeting_part
+        local visible=toggles.targeting_visibleonly
+        if on then
+            savedPart=part and part.Value or nil
+            savedVisible=visible and visible.Value or nil
+            -- Manipulation should bias the encoded hit toward Head instead of torso.
+            if part then setOption(part,'Head') end
+            -- Let manipulation solve obstructed shots instead of rejecting them before manipulation runs.
+            if visible and visible.Value==true then setOption(visible,false) end
+        else
+            if part and savedPart~=nil then setOption(part,savedPart) end
+            if visible and savedVisible~=nil then setOption(visible,savedVisible) end
         end
     end
-    if type(manipulation.OnChanged)=='function' then manipulation:OnChanged(update) end
-    if type(part.OnChanged)=='function' then part:OnChanged(update) end
-    -- Respect deliberate manual changes to Closest Part while manipulation runs.
-    if type(closest.OnChanged)=='function' then
-        closest:OnChanged(function(v)
-            if not alive or internal then return end
-            if changedByUs then changedByUs=false;previousClosest=nil end
-        end)
-    end
-    local lib=rawget(sharedEnv,'Library')
+    manip:OnChanged(apply)
+    apply(manip.Value)
+    local lib=rawget(env,'Library')
     if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
-        lib.ScreenGui.Destroying:Connect(function()
-            alive=false
-            if changedByUs and closest.Value==false then setClosest(true) end
-        end)
+        lib.ScreenGui.Destroying:Connect(function() if active then apply(false) end end)
     end
-    update()
 end
--- V47: Respect Closest Part and Manipulation independently; no forced-toggle helper.
+pcall(__modManipulationStabilityV32)
 __modRestoreAutoToggle()
 __modAutoSourceReady()
 local __modLibrary = rawget(sharedEnv, 'Library')
