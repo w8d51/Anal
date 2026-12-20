@@ -1,125 +1,79 @@
 print("おっぱいだいすき！")
 
-local CONFIG = {
-    SAFE_MODE = false,
-    REAP_TARGET = "LocalScript3",
-    REAP_EVERY = 0.5,
-    KEY = "jdsbau",
-    PROTECT_AC_PROPERTIES = true,
-    BLOCK_KICK = true,
-    PATCH_CONTROLLERS = true,
-    REMOTE_PATH = {"Remotes", "AnalyticsPipeline", "RemoteEvent"},
-    REMOTE_SEARCH_TIMEOUT = 20,
-}
-
-local _t0 = tick()
-if CONFIG.SAFE_MODE then task.wait(3) end
-
-local Players           = game:GetService("Players")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local ReplicatedFirst   = game:GetService("ReplicatedFirst")
-
+local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local plr = Players.LocalPlayer
-if not plr then
-    repeat task.wait(0.05) until Players.LocalPlayer
-    plr = Players.LocalPlayer
-end
 
-local ac_script = ReplicatedFirst:FindFirstChild("LocalScript3")
-                    or ReplicatedFirst:WaitForChild("LocalScript3", 8)
-
-local ev
-do
-    local deadline = tick() + CONFIG.REMOTE_SEARCH_TIMEOUT
-    local function resolvePath()
-        local cur = ReplicatedStorage
-        for _, seg in ipairs(CONFIG.REMOTE_PATH) do
-            cur = cur and cur:FindFirstChild(seg)
-        end
-        if cur and cur:IsA("RemoteEvent") then return cur end
-        return nil
-    end
-
-    ev = resolvePath()
-    while not ev and tick() < deadline do
-        task.wait(0.1)
-        ev = resolvePath()
-    end
-
-    if not ev then
-        local ap = ReplicatedStorage:FindFirstChild("Remotes")
-            and ReplicatedStorage.Remotes:FindFirstChild("AnalyticsPipeline")
-        if ap then
-            for _, v in ipairs(ap:GetChildren()) do
-                if v:IsA("RemoteEvent") then ev = v; break end
-            end
-        end
-    end
-end
+local ac_script = ReplicatedFirst:WaitForChild("LocalScript3", 10)
+local ev = ReplicatedStorage:WaitForChild("Remotes")
+    :WaitForChild("AnalyticsPipeline")
+    :WaitForChild("RemoteEvent", 10)
 
 if not ev then
-    warn("[AC] RemoteEvent not found — aborting")
+    warn("[AC] RemoteEvent not found")
     return
 end
 
-do
-    local prev = getgenv().RV
-    if type(prev) == "table" and type(prev.stop) == "function" then
-        pcall(prev.stop)
-    end
-end
-
--- ACスクリプトの実体を即座に無効化（ただし外部からはEnabled=trueに見せる）
-local kProtectedProperties = { Enabled = true, Disabled = false }
-local reaped_script = false
-
-local function killACScript()
-    if reaped_script or not ac_script then return end
-    reaped_script = true
+-- ═══ ACスクリプトの保護（外からはEnabled=trueに見せる） ═══
+local kProtected = { Enabled = true, Disabled = false }
+if ac_script and type(getrawmetatable) == "function" then
     pcall(function()
-        ac_script.Enabled = false
+        local mt = getrawmetatable(ac_script)
+        if not mt then return end
+        local oldidx = rawget(mt, "__index")
+        local oldnewidx = rawget(mt, "__newindex")
+        if type(oldidx) == "function" and type(hookfunction) == "function" then
+            hookfunction(oldidx, function(t, k)
+                if t == ac_script and not checkcaller() and kProtected[k] ~= nil then
+                    return kProtected[k]
+                end
+                return oldidx(t, k)
+            end)
+        end
+        if type(oldnewidx) == "function" and type(hookfunction) == "function" then
+            hookfunction(oldnewidx, function(t, k, v)
+                if t == ac_script and not checkcaller() and kProtected[k] ~= nil then
+                    kProtected[k] = v
+                    if k == "Enabled" then kProtected.Disabled = not v end
+                    if k == "Disabled" then kProtected.Enabled = not v end
+                    return
+                end
+                return oldnewidx(t, k, v)
+            end)
+        end
     end)
 end
 
-killACScript()
-
-local function cipher(s)
-    local k = CONFIG.KEY
-    local o = table.create(#s)
-    for i = 1, #s do
-        o[i] = string.char(bit32.bxor(string.byte(s,i), string.byte(k,(i-1)%6+1)))
-    end
-    return table.concat(o)
-end
-
-local function isText(s)
-    if #s == 0 then return false end
-    for i = 1, #s do
-        local b = string.byte(s,i)
-        if b < 32 or b > 126 then return false end
-    end
-    return true
-end
-
+-- ═══ パケット横取り＆応答 ═══
+local KEY = "jdsbau"
 local FMT = "%s_UrA_Paster_nn"
 do
     local ok, r = pcall(string.format, "%*_UrA_Paster_nn", "X")
     if ok and r == "X_UrA_Paster_nn" then FMT = "%*_UrA_Paster_nn" end
 end
 
+local function cipher(s)
+    local o = table.create(#s)
+    for i = 1, #s do
+        o[i] = string.char(bit32.bxor(string.byte(s,i), string.byte(KEY,(i-1)%6+1)))
+    end
+    return table.concat(o)
+end
+
 local function identityPlain() return string.format(FMT, plr.Name) end
 local function identityField() return cipher(identityPlain()) end
-local function clockField()    return cipher(tostring(workspace:GetServerTimeNow())) end
+local function clockField() return cipher(tostring(workspace:GetServerTimeNow())) end
 
-local STATE = {
-    known_nonce = {},
-    last_challenge = nil,
-    pending_ours = nil,
-    template = nil,
-    mine = false,
-    last_inbound = 0,
-    stats = { sent=0, inbound=0, killed=0, blocked_kicks=0 },
-}
+local known_nonce = {}
+local template = nil
+local mine = false
+local first_seen = false
+local last_fire = 0
+local expected_interval = 0.6
+local min_interval = 0.25
+local ema_alpha = 0.5
+local samples = 0
 
 local function deepCopy(v, seen)
     if type(v) ~= "table" then return v end
@@ -128,33 +82,6 @@ local function deepCopy(v, seen)
     local t = {}; seen[v] = t
     for k,x in pairs(v) do t[deepCopy(k,seen)] = deepCopy(x,seen) end
     return t
-end
-
-local function classify(v)
-    local t = type(v)
-    if t == "number" then return "number", v end
-    if t == "table"  then return "table", v end
-    if t == "string" then
-        if STATE.known_nonce[v] then return "nonce", v end
-        local d = cipher(v)
-        if d == identityPlain() then return "identity", d end
-        if isText(d) and tonumber(d) then return "clock", tonumber(d) end
-        return "nonce", v
-    end
-    return t, v
-end
-
-local function dissect(a1)
-    local r = {kinds={}, maxKey=0, nonce=nil, descValue=nil}
-    if type(a1) ~= "table" then return r end
-    for k,v in pairs(a1) do
-        local kind,val = classify(v)
-        r.kinds[k] = kind
-        if type(k) == "number" and k > r.maxKey then r.maxKey = k end
-        if kind == "nonce" and r.nonce == nil then r.nonce = val end
-        if kind == "table" then r.descValue = v end
-    end
-    return r
 end
 
 local function build(nonce, realIndex)
@@ -166,169 +93,58 @@ local function build(nonce, realIndex)
     if type(realIndex) == "number" and realIndex >= 1 and realIndex < N then
         p[realIndex] = nonce
     end
-    p[N] = STATE.template and deepCopy(STATE.template)
-           or {{},{1,2,3,4,5},{},{},{},{}}
+    p[N] = template and deepCopy(template) or {{},{1,2,3,4,5},{},{},{},{}}
     return p, N
 end
 
-local function rawFire(p, N)
+local function fire(p, N)
     local desc1 = p[N] and p[N][1]
     if type(desc1) ~= "table" then desc1 = {} end
     local outer = {p, desc1}
-    STATE.mine = true
-    local ok = pcall(function()
+    mine = true
+    pcall(function()
         ev:FireServer(table.unpack(outer, 1, 5))
     end)
-    STATE.mine = false
-    if ok then
-        STATE.stats.sent = STATE.stats.sent + 1
-    end
-    return ok
+    mine = false
 end
 
-ev.OnClientEvent:Connect(function(a1, a2, a3)
+ev.OnClientEvent:Connect(function(a1, a2)
     local nonce
     if typeof(a1) == "buffer" then nonce = buffer.tostring(a1)
     elseif type(a1) == "string" then nonce = a1 end
     if not nonce then return end
-
-    STATE.known_nonce[nonce] = true
-    STATE.stats.inbound = STATE.stats.inbound + 1
-    STATE.last_inbound = tick()
-
+    known_nonce[nonce] = true
     local realIndex = (type(a2) == "number") and a2 or 1
-    STATE.last_challenge = {nonce=nonce, realIndex=realIndex}
-
     local p, N = build(nonce, realIndex)
-    STATE.pending_ours = {packet=p, realIndex=realIndex}
-
-    rawFire(p, N)
+    fire(p, N)
 end)
 
--- FireServerの観測（テンプレート学習）
+-- ═══ ゲームパケットからテンプレート学習（横取りせず通過させる） ═══
 local oldNamecall
 oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
     local method = getnamecallmethod()
-    if not method then
-        return oldNamecall(self, ...)
-    end
-    local m = method:lower()
+    if not method then return oldNamecall(self, ...) end
 
-    if m == "kick" and self == plr and not checkcaller() then
-        if CONFIG.BLOCK_KICK then
-            STATE.stats.blocked_kicks = STATE.stats.blocked_kicks + 1
-            return nil
-        end
-        return oldNamecall(self, ...)
-    end
-
-    if m == "fireserver" and self == ev and not STATE.mine and not checkcaller() then
+    if method == "FireServer" and self == ev and not mine and not checkcaller() then
         local args = table.pack(...)
-        local d = dissect(args[1])
-        if type(d.descValue) == "table" then
-            STATE.template = deepCopy(d.descValue)
+        local a1 = args[1]
+        if type(a1) == "table" then
+            local maxKey = 0
+            for k, v in pairs(a1) do
+                if type(k) == "number" and k > maxKey then maxKey = k end
+            end
+            local desc = a1[maxKey]
+            if type(desc) == "table" then
+                template = deepCopy(desc)
+            end
         end
     end
-
     return oldNamecall(self, ...)
 end))
 
--- ACスレッドの徹底排除
-local me = coroutine.running()
-local function threadOwner(t)
-    for lvl = 1, 32 do
-        local ok, s = pcall(debug.info, t, lvl, "s")
-        if not ok or s == nil then break end
-        if type(s) == "string" and s ~= "" and string.find(s, CONFIG.REAP_TARGET, 1, true) then
-            return s
-        end
-    end
-    if type(getscriptfromthread) == "function" then
-        local ok, sc = pcall(getscriptfromthread, t)
-        if ok and typeof(sc) == "Instance" then
-            local n = sc:GetFullName()
-            if string.find(n, CONFIG.REAP_TARGET, 1, true) then return n end
-        end
-    end
-    return nil
-end
-
-task.spawn(function()
-    while true do
-        task.wait(CONFIG.REAP_EVERY)
-        if type(getthreads) == "function" then
-            local ok, list = pcall(getthreads)
-            if ok and type(list) == "table" then
-                local cur = coroutine.running()
-                for _, t in ipairs(list) do
-                    if type(t) == "thread" and t ~= me and t ~= cur
-                       and coroutine.status(t) ~= "dead" then
-                        if threadOwner(t) then
-                            local killed = pcall(coroutine.close, t)
-                            if not killed and type(task.cancel) == "function" then
-                                killed = pcall(task.cancel, t)
-                            end
-                            if killed then
-                                STATE.stats.killed = STATE.stats.killed + 1
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-end)
-
--- コントローラーパッチ
-if CONFIG.PATCH_CONTROLLERS then
-    pcall(function()
-        local ctrl = plr.PlayerScripts:FindFirstChild("Controllers")
-        if not ctrl then return end
-
-        local tc = ctrl:FindFirstChild("TimerController")
-        if tc then
-            local tcm = require(tc)
-            if tcm and type(tcm.SetTimeRemaining) == "function" then
-                local orig = tcm.SetTimeRemaining
-                tcm.SetTimeRemaining = function(self, name, duration, ...)
-                    if typeof(duration) ~= "number" then
-                        if typeof(name) == "number" then
-                            duration = name; name = "Timer"
-                        else
-                            return
-                        end
-                    end
-                    return orig(self, name, duration, ...)
-                end
-            end
-        end
-
-        local fc = ctrl:FindFirstChild("FFlagController")
-        if fc then
-            local fcm = require(fc)
-            if fcm and type(fcm._Fetch) == "function" then
-                fcm._Fetch = function(self, ...)
-                    local res
-                    pcall(function()
-                        res = ReplicatedStorage.Remotes.Misc.RequestFFlags:InvokeServer()
-                    end)
-                    if typeof(res) == "table" then
-                        for i, v in pairs(res) do
-                            pcall(function() self:SetFFlag(i, v) end)
-                        end
-                    end
-                end
-            end
-        end
-    end)
-end
-
 getgenv().RV = {
-    stop = function()
-        if ac_script then pcall(function() ac_script.Enabled = true end) end
-    end,
-    stats = STATE.stats
+    stats = { known_nonce = known_nonce },
+    stop = function() end
 }
 
-print(string.format("[AC] loaded in %.3fs | reaped=%s",
-    tick() - _t0, tostring(reaped_script)))
+print("[AC] loaded")
