@@ -11,7 +11,6 @@ local CONFIG = {
     TIMING_MIMIC = false,
     PROTECT_AC_PROPERTIES = true,
     BLOCK_KICK = true,
-    BLOCK_ERRORS = true,
     PATCH_CONTROLLERS = true,
     REMOTE_PATH = {"Remotes", "AnalyticsPipeline", "RemoteEvent"},
     REMOTE_SEARCH_TIMEOUT = 20,
@@ -23,7 +22,6 @@ if CONFIG.SAFE_MODE then task.wait(3) end
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ReplicatedFirst   = game:GetService("ReplicatedFirst")
-local ScriptContext     = game:GetService("ScriptContext")
 
 local plr = Players.LocalPlayer
 if not plr then
@@ -68,8 +66,6 @@ if not ev then
     return
 end
 
-print("[AC] RemoteEvent: "..ev:GetFullName())
-
 do
     local prev = getgenv().RV
     if type(prev) == "table" and type(prev.stop) == "function" then
@@ -96,22 +92,11 @@ local STATE = {
     stats = {
         learned=0, sent=0, fail=0, suppressed=0,
         inbound=0, gamePackets=0, killed=0, retries=0,
-        blocked_kicks=0, blocked_errors=0,
+        blocked_kicks=0,
     },
 }
 
-getgenv().setstackhidden = getgenv().setstackhidden or function(fn_or_level, hidden)
-    assert(typeof(hidden) == "boolean", "hidden must be boolean")
-    local ok, fn = pcall(function()
-        if typeof(fn_or_level) == "number" then
-            return debug.info(fn_or_level + 2, "f")
-        end
-        return fn_or_level
-    end)
-    assert(ok and fn, "invalid argument #1")
-    getgenv().__hidden_fns = getgenv().__hidden_fns or {}
-    getgenv().__hidden_fns[fn] = not hidden
-end
+local kProtectedProperties = { Enabled = true, Disabled = false }
 
 local function cipher(s)
     local k = CONFIG.KEY
@@ -210,15 +195,13 @@ local function build(nonce, realIndex)
     return p, N
 end
 
-local origFireServer = ev.FireServer
-
-local function fire(p, N)
+local function rawFire(p, N)
     local desc1 = p[N] and p[N][1]
     if type(desc1) ~= "table" then desc1 = {} end
     local outer = {p, desc1}
     STATE.mine = true
     local ok, err = pcall(function()
-        origFireServer(ev, table.unpack(outer, 1, 5))
+        ev:FireServer(table.unpack(outer, 1, 5))
     end)
     STATE.mine = false
     if ok then
@@ -226,7 +209,6 @@ local function fire(p, N)
         STATE.last_fire = tick()
     else
         STATE.stats.fail = STATE.stats.fail + 1
-        warn("[AC] send fail: "..tostring(err))
     end
     return ok
 end
@@ -251,10 +233,10 @@ ev.OnClientEvent:Connect(function(a1, a2, a3)
         if CONFIG.TIMING_MIMIC then
             task.defer(function()
                 task.wait(STATE.expected_interval)
-                fire(p, N)
+                rawFire(p, N)
             end)
         else
-            fire(p, N)
+            rawFire(p, N)
         end
     end
 end)
@@ -288,15 +270,29 @@ local function observe(args)
     STATE.pending_ours = nil
 end
 
--- ★ __namecall 単体フック（hookfunctionは使わない）
-if type(hookmetamethod) == "function" then
-    local oldNamecall
-    oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-        local method = getnamecallmethod()
-        if method ~= "FireServer" or self ~= ev or STATE.mine then
-            return oldNamecall(self, ...)
-        end
+local oldNamecall
+oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+    local method = getnamecallmethod()
+    if not method then
+        return oldNamecall(self, ...)
+    end
+    local m = method:lower()
 
+    if m == "kick" and self == plr and not checkcaller() then
+        if CONFIG.BLOCK_KICK then
+            STATE.stats.blocked_kicks = STATE.stats.blocked_kicks + 1
+            return nil
+        end
+        return oldNamecall(self, ...)
+    end
+
+    if ac_script and self == ac_script and not checkcaller() then
+        if method == "__index" then
+            return kProtectedProperties
+        end
+    end
+
+    if m == "fireserver" and self == ev and not STATE.mine and not checkcaller() then
         local now  = tick()
         local args = table.pack(...)
 
@@ -329,24 +325,11 @@ if type(hookmetamethod) == "function" then
         task.defer(function() pcall(observe, args) end)
 
         if suppress then return nil end
-        return oldNamecall(self, ...)
-    end))
-end
+    end
 
--- Kick無効化も namecall 側で対処するため hookfunction は使わない
-if CONFIG.BLOCK_KICK and type(hookmetamethod) == "function" then
-    local oldKickNamecall
-    oldKickNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-        local method = getnamecallmethod()
-        if (method == "Kick" or method == "kick") and self == plr and not checkcaller() then
-            STATE.stats.blocked_kicks = STATE.stats.blocked_kicks + 1
-            return nil
-        end
-        return oldKickNamecall(self, ...)
-    end))
-end
+    return oldNamecall(self, ...)
+end))
 
-local me = coroutine.running()
 local function threadOwner(t)
     for lvl = 1, 32 do
         local ok, s = pcall(debug.info, t, lvl, "s")
@@ -365,6 +348,7 @@ local function threadOwner(t)
     return nil
 end
 
+local me = coroutine.running()
 task.spawn(function()
     while STATE.running do
         task.wait(CONFIG.REAP_EVERY)
@@ -400,7 +384,7 @@ task.spawn(function()
             STATE.stats.retries = STATE.stats.retries + 1
             local p, N = build(STATE.last_challenge.nonce,
                               STATE.last_challenge.realIndex)
-            fire(p, N)
+            rawFire(p, N)
             STATE.last_inbound = tick()
         end
     end
