@@ -27,6 +27,16 @@ end
 
 local arguments = table.pack(...)
 local sharedEnv = getgenv and getgenv() or _G
+-- v61: don't start a second 14MB VM if the loader and manual execution overlap.
+local __modV61Job=tostring(game.PlaceId)..':'..tostring(game.JobId)
+local __modV61Active=rawget(sharedEnv,'__MOD_V61_STARTUP')
+if type(__modV61Active)=='table' and __modV61Active.Job==__modV61Job
+    and (__modV61Active.Status=='loading' or __modV61Active.Status=='ready') then
+    warn('[Mod v61] Duplicate start skipped: '..tostring(__modV61Active.Status))
+    return __modV61Active.Result
+end
+local __modV61State={Job=__modV61Job,Status='loading',Started=os.clock()}
+sharedEnv.__MOD_V61_STARTUP=__modV61State
 local __modLegacySourceFile = 'ModdedUnnamed/autoload_source.txt'
 if type(isfile)=='function' and type(delfile)=='function' then
     pcall(function() if isfile(__modLegacySourceFile) then delfile(__modLegacySourceFile) end end)
@@ -1962,8 +1972,8 @@ function Native.configuration(captures)
                     local started = os.clock()
                     local applied, checked = 0, 0
                     -- Short, predictable batches keep callback-heavy options responsive.
-                    while state.cursor <= #items and applied < 28 and checked < 256
-                        and os.clock()-started < 0.003 do
+                    while state.cursor <= #items and applied < 10 and checked < 100
+                        and os.clock()-started < 0.0018 do
                         if epoch ~= state.generation then break end
                         local item = items[state.cursor]
                         state.cursor += 1
@@ -2071,7 +2081,7 @@ function Native.configuration(captures)
                 if catalog and catalog.type=='Input' and type(catalog.text)=='string' then
                     local epoch=configLoadState.generation
                     task.spawn(function()
-                        for _,delaySeconds in ipairs({0.75, 2.5, 5.0, 9.0}) do
+                        for _,delaySeconds in ipairs({1.5, 4.0}) do
                             task.wait(delaySeconds)
                             if control.stopped or configLoadState.generation~=epoch then return end
                             local field=options[cosmeticDataId]
@@ -496213,6 +496223,10 @@ local function __modAntiCounterFollow()
 end
 
 local result = runApplication()
+if sharedEnv.__MOD_V61_STARTUP==__modV61State then
+    __modV61State.Status='ready'
+    __modV61State.Result=result
+end
 
 -- v53: prime existing Rage when a duel enters RoundStarting (Solix-style lifecycle).
 -- No attack remotes, CFrame changes or separate attack loop are introduced.
@@ -496342,22 +496356,9 @@ local function __modV60AutoMapRuntime()
             if ok and type(opts)=='table' and type(typ)=='string' and #opts>0 then return opts,typ,d end
         end
         -- Prefer already-loaded game controller state; throttle heap lookup heavily.
-        if type(getgc)~='function' or os.clock()-rt.LastGC<2 then return nil end
-        rt.LastGC=os.clock()
-        local ok,objects=pcall(getgc,true)
-        if not ok or type(objects)~='table' then return nil end
-        local count=0
-        for _,obj in ipairs(objects) do
-            count+=1
-            if count>180000 then break end
-            if type(obj)=='table' then
-                local good,opts,typ=pcall(function() return rawget(obj,'VoteOptions'),rawget(obj,'VoteOptionsType') end)
-                if good and type(opts)=='table' and (typ=='Maps' or typ=='Map') and #opts>0 then
-                    rt.CacheDuel=obj
-                    return opts,typ,obj
-                end
-            end
-        end
+        -- v61: no full-heap enumeration; rely on the visible vote ballot.
+        -- A full getgc(true) scan during startup/config can exhaust mobile resources.
+        return nil
     end
     local function choiceVisible()
         local gui=lp:FindFirstChildOfClass('PlayerGui')
@@ -496570,6 +496571,13 @@ if not __v57ok then warn('[mod v57] Manipulation ray hook: '..tostring(__v57err)
 __modRestoreAutoToggle()
 __modAutoSourceReady()
 local __modLibrary = rawget(sharedEnv, 'Library')
+if type(__modLibrary)=='table' and typeof(__modLibrary.ScreenGui)=='Instance' then
+    __modLibrary.ScreenGui.Destroying:Connect(function()
+        if sharedEnv.__MOD_V61_STARTUP==__modV61State then
+            __modV61State.Status='unloaded'
+        end
+    end)
+end
 if type(__modLibrary) == 'table' and typeof(__modLibrary.ScreenGui) == 'Instance' then
     __modLibrary.ScreenGui.Destroying:Connect(function()
         __modAutoAlive=false
