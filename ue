@@ -44,7 +44,7 @@ local function __modV62BootPhase(phase)
         end)
     end
 end
-__modV62BootPhase('start')
+__modV62BootPhase('start / v70 stability (no global Raycast or forced Rage toggle)')
 local __modV62Players = game:GetService('Players')
 local __modV62LP = __modV62Players.LocalPlayer
 if __modV62LP then
@@ -85,7 +85,11 @@ local function __modReadFlag()
     end)
     return ok and value==true
 end
-local __modAutoResuming = rawget(sharedEnv,'__MOD_AUTOLOAD_RESUME')==true or __modReadFlag()
+-- v72: Silent Load is only for an actual teleport-resumed execution.
+-- Having Auto Load enabled during a normal manual launch must not hide the UI.
+local __modSilentBoot = rawget(sharedEnv,'__MOD_AUTOLOAD_RESUME')==true
+local __modSilentFirstTogglePending = __modSilentBoot
+local __modAutoResuming = __modSilentBoot or __modReadFlag()
 sharedEnv.__MOD_AUTOLOAD_RESUME=nil
 local __modTeleportQueued=false
 local __modTeleportConnection=nil
@@ -4698,29 +4702,6 @@ function Native.tab(captures)
             end})
             return group
         end
-        -- v50: Solix-style automatic map selection in the native Misc tab.
-        local function __modV50AutoMapUI()
-            local title=tostring(capture07.Text or ''):lower()
-            if title~='misc' and title~='miscellaneous' then return end
-            if tab.__modV50AutoMapCreated then return end
-            tab.__modV50AutoMapCreated=true
-            local group=tab:AddGroupbox({Side=2,Name='Auto Map'})
-            local state=(getgenv and getgenv()) or _G
-            local function apply(field,value)
-                local cb=rawget(state,'__MOD_V50_AUTOMAP_SET')
-                if type(cb)=='function' then pcall(cb,field,value) end
-            end
-            group:AddToggle('mod_v50_auto_map_enabled',{
-                Text='Auto Map',Default=false,
-                Callback=function(v) apply('enabled',v==true) end
-            })
-            group:AddDropdown('mod_v50_auto_map_selected',{
-                Text='Preferred Map',
-                Values={'Default','Arena','Backrooms','Baseplate','Battleground','Big Arena','Big Backrooms','Big Crossroads','Big Graveyard','Big Onyx','Big Splash','Big Station','Boss Arena','Bridge','Chess','Construction','Crossroads','Dimension','Docks','Factory','Front','Gate','Gargoyle Tower','Graveyard','Iceberg','Legacy Backrooms','Legacy Battleground','Legacy Big Splash','Legacy Crossroads','Legacy Docks','Legacy Onyx','Legacy Splash','Museum','Obby','Onyx','Playground','Sandbox','Shooting Range','Splash','Spleef','Station','Studio','Village','Westown','Zombie Tower'},
-                Default='Default',AllowNull=false,
-                Callback=function(v) apply('map',v) end
-            })
-        end
         local function __modV24AttachColor(toggle,id,label,color,callback)
             if toggle and type(toggle.AddColorPicker)=='function' then
                 pcall(function()
@@ -5102,7 +5083,6 @@ function Native.tab(captures)
             -- v62: native Automation / loadout UI already exists; do not build duplicate controls.
             -- v67: Rank ESP / Glow ESP removed
             __modV24EffectsGroup()
-            __modV50AutoMapUI()
             __modV66Loadout(group,value038)
             __modV66Queue()
             return __modV46ManualRageSelector(__modV19GroupESP(group,value038))
@@ -5130,7 +5110,6 @@ function Native.tab(captures)
             -- v62: native Automation / loadout UI already exists; do not build duplicate controls.
             -- v67: Rank ESP / Glow ESP removed
             __modV24EffectsGroup()
-            __modV50AutoMapUI()
             __modV66Loadout(group,value040)
             __modV66Queue()
             return __modV46ManualRageSelector(__modV19GroupESP(group,value040))
@@ -6767,6 +6746,12 @@ function Native.recovered33_Tw(captures)
             if value016 then
                 return
             end
+            -- v72: skip the automatic first UI opening on teleport Auto Load.
+            -- The next explicit toggle/key press can still open/close the menu.
+            if __modSilentFirstTogglePending then
+                __modSilentFirstTogglePending = false
+                return
+            end
 
             value015 = not value015
             capture02.Toggled = value015
@@ -6877,9 +6862,11 @@ function Native.recovered33_Tw(captures)
         capture02:GiveSignal(userInputService.InputBegan:Connect(function(input, gameProcessed)
             if typeof(capture02.ToggleKeybind) == 'table' and capture02.ToggleKeybind.Type == 'KeyPicker' then
                 if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode.Name == capture02.ToggleKeybind.Value then
+                    __modSilentFirstTogglePending = false -- explicit user request
                     task.spawn(capture02.Toggle)
                 end
             elseif input.KeyCode == Enum.KeyCode.RightControl or input.KeyCode == Enum.KeyCode.Insert and not gameProcessed then
+                __modSilentFirstTogglePending = false -- explicit user request
                 task.spawn(capture02.Toggle)
             end
         end))
@@ -496349,6 +496336,20 @@ end
 __modV62BootPhase('runApplication: begin')
 local result = runApplication()
 __modV62BootPhase('runApplication: complete')
+-- v72: ensure the menu stays closed after automatic resume even when a UI
+-- path bypasses the initial Toggle(). Never destroy the library or its controls:
+-- Config/ESP/etc. must continue running, and the hotkey must remain usable.
+if __modSilentBoot then
+    local lib = rawget(sharedEnv,'Library')
+    if type(lib)=='table' then
+        local showing=false
+        pcall(function() showing = lib.Toggled==true or (type(lib.IsVisible)=='function' and lib:IsVisible()==true) end)
+        if showing and type(lib.Toggle)=='function' then
+            __modSilentFirstTogglePending=false
+            pcall(function() lib:Toggle() end)
+        end
+    end
+end
 if sharedEnv.__MOD_V61_STARTUP==__modV61State then
     __modV61State.Status='ready'
     __modV61State.Result=result
@@ -496418,8 +496419,9 @@ local function __modV53EarlyRoundRage()
         task.defer(function()
             if not enabled or rage.Value~=true then return end
             if env.__MOD_ACTIVE_MODE and env.__MOD_ACTIVE_MODE~='rage' then return end
-            local okOff=pcall(rage.SetValue,rage,false)
-            if okOff then pcall(rage.SetValue,rage,true) end
+            -- v70: keep Rage enabled across round transition, rather than force OFF->ON.
+            -- Rage's original round logic remains responsible for starting attacks.
+            -- This avoids a potentially disruptive double initialization.
         end)
     end
     local function detach()
@@ -496455,145 +496457,6 @@ local function __modV53EarlyRoundRage()
 end
 local __v53_round_ok,__v53_round_error=pcall(__modV53EarlyRoundRage)
 if not __v53_round_ok then warn('[Mod Early Round Rage] '..tostring(__v53_round_error)) end
-
-
--- v60: Auto Map vote fix. Uses the game's live VoteOptions/Type if available;
--- falls back to visible map ballot entries, without relying on English Vote/Map labels.
-local function __modV60AutoMapRuntime()
-    local env=(getgenv and getgenv()) or _G
-    local rs=game:GetService('ReplicatedStorage')
-    local players=game:GetService('Players')
-    local lp=players.LocalPlayer
-    if not lp then return end
-    local old=rawget(env,'__MOD_V50_AUTOMAP_RUNTIME')
-    if type(old)=='table' and type(old.Stop)=='function' then pcall(old.Stop) end
-    local rt={Alive=true,Enabled=false,Map='Default',LastKey=nil,LastAttempt=0,LastPoll=0,LastGC=0,CacheDuel=nil}
-    env.__MOD_V50_AUTOMAP_RUNTIME=rt
-    local function voteRemote()
-        local r=rs:FindFirstChild('Remotes')
-        local d=r and r:FindFirstChild('Duels')
-        local v=d and d:FindFirstChild('Vote')
-        if v and v:IsA('RemoteEvent') then return v end
-    end
-    local function getDuelsData()
-        local d=rt.CacheDuel
-        if type(d)=='table' then
-            local ok,opts,typ=pcall(function() return d.VoteOptions,d.VoteOptionsType end)
-            if ok and type(opts)=='table' and type(typ)=='string' and #opts>0 then return opts,typ,d end
-        end
-        -- Prefer already-loaded game controller state; throttle heap lookup heavily.
-        -- v61: no full-heap enumeration; rely on the visible vote ballot.
-        -- A full getgc(true) scan during startup/config can exhaust mobile resources.
-        return nil
-    end
-    local function choiceVisible()
-        local gui=lp:FindFirstChildOfClass('PlayerGui')
-        if not gui then return false end
-        local count=0
-        for _,item in ipairs(gui:GetDescendants()) do
-            count+=1
-            if count>6000 then break end
-            if (item:IsA('TextLabel') or item:IsA('TextButton')) and tostring(item.Text or '')==rt.Map then
-                local node=item
-                local visible=true
-                local inVote=false
-                while node and node~=gui do
-                    if node:IsA('GuiObject') and not node.Visible then visible=false;break end
-                    if node:IsA('ScreenGui') and not node.Enabled then visible=false;break end
-                    local name=tostring(node.Name):lower()
-                    if name:find('vote',1,true) or name:find('voting',1,true) or name:find('map',1,true) or name:find('option',1,true) then inVote=true end
-                    node=node.Parent
-                end
-                if visible and node==gui and inVote then
-                    local container=item.Parent
-                    return true,tostring(container),item
-                end
-            end
-        end
-        return false
-    end
-    local function selectedOption(options,map)
-        if type(options)~='table' then return nil end
-        for _,entry in ipairs(options) do
-            local name=entry
-            if type(entry)=='table' then name=entry.Name end
-            if name==map then return name end
-        end
-    end
-    local function syncConfig()
-        local toggles=rawget(env,'Toggles')
-        local options=rawget(env,'Options')
-        if type(toggles)=='table' and toggles.mod_v50_auto_map_enabled then
-            local val=toggles.mod_v50_auto_map_enabled.Value
-            if type(val)=='boolean' then rt.Enabled=val end
-        end
-        if type(options)=='table' and options.mod_v50_auto_map_selected then
-            local val=options.mod_v50_auto_map_selected.Value
-            if type(val)=='string' and val~='' then rt.Map=val end
-        end
-    end
-    function rt.Set(field,value)
-        if field=='enabled' then rt.Enabled=value==true end
-        if field=='map' and type(value)=='string' then rt.Map=value end
-        rt.LastKey=nil
-    end
-    function rt.Stop()
-        rt.Alive=false
-        if env.__MOD_V50_AUTOMAP_RUNTIME==rt then env.__MOD_V50_AUTOMAP_RUNTIME=nil end
-        if env.__MOD_V50_AUTOMAP_SET==rt.Set then env.__MOD_V50_AUTOMAP_SET=nil end
-    end
-    env.__MOD_V50_AUTOMAP_SET=rt.Set
-    syncConfig()
-    local function step()
-        if not rt.Enabled or rt.Map=='Default' or rt.Map=='' then return end
-        local remote=voteRemote()
-        if not remote then return end
-        local options,kind,duel=getDuelsData()
-        local selected=nil
-        local identity=nil
-        if options then
-            if kind~='Maps' and kind~='Map' then return end
-            selected=selectedOption(options,rt.Map)
-            if not selected then rt.LastKey=nil;return end
-            local parts={}
-            for i,v in ipairs(options) do
-                parts[i]=type(v)=='table' and tostring(v.Name) or tostring(v)
-            end
-            identity=tostring(duel)..':'..table.concat(parts,',')
-        else
-            local found,signature=choiceVisible()
-            if not found then rt.LastKey=nil;return end
-            selected=rt.Map
-            identity=tostring(signature)
-        end
-        local now=os.clock()
-        local key=tostring(game.JobId)..'|'..tostring(selected)..'|'..identity
-        if rt.LastKey==key and now-rt.LastAttempt<3 then return end
-        rt.LastKey=key
-        rt.LastAttempt=now
-        pcall(function() remote:FireServer(selected) end)
-    end
-    task.spawn(function()
-        local lastSync=0
-        while rt.Alive do
-            local now=os.clock()
-            if now-lastSync>0.5 then syncConfig();lastSync=now end
-            pcall(step)
-            task.wait(rt.Enabled and 1.5 or 2)
-        end
-    end)
-    local lib=rawget(env,'Library')
-    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
-        lib.ScreenGui.Destroying:Connect(function() rt.Stop() end)
-    end
-end
--- v65: start Auto Map after startup/config settles, rather than during VM return.
--- Preserve the setting and vote logic; only its scheduler changes.
-task.delay(8, function()
-    if control.stopped then return end
-    local ok,err=pcall(__modV60AutoMapRuntime)
-    if not ok then warn('[Mod Auto Map v65] '..tostring(err)) end
-end)
 
 
 -- v58: Manipulation is independent of other feature toggles/options.
@@ -496699,26 +496562,10 @@ end
 -- v65: defer installation of the global Raycast hook until after initialization.
 -- It is experimental and can interfere with the game's other Raycast handlers.
 -- An auto-loaded Manipulation setting does not immediately install it during startup.
-task.spawn(function()
-    task.wait(8)
-    if control.stopped then return end
-    local env=(type(getgenv)=='function' and getgenv()) or _G
-    local t=rawget(env,'Toggles')
-    local manip=type(t)=='table' and t.silent_manipulation
-    if not manip then return end
-    local didInstall=false
-    local previous=manip.Value==true
-    while not control.stopped and not didInstall do
-        local now=manip.Value==true
-        if now and not previous then
-            local ok,err=pcall(__modV57ManipulationHeadRay)
-            if not ok then warn('[Mod v65] Manipulation hook: '..tostring(err)) end
-            didInstall=true
-        end
-        previous=now
-        task.wait(0.4)
-    end
-end)
+-- v70 stability: do not install a global Workspace.__namecall hook.
+-- This experimental fix redirected unrelated Raycasts and is not proven safe.
+-- The native Manipulation UI and the original Manipulation implementation remain.
+-- An opt-in source-level implementation can be restored after isolating disconnects.
 
 __modRestoreAutoToggle()
 __modAutoSourceReady()
