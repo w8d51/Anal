@@ -498333,7 +498333,9 @@ local function __modV83KnifeBackstabRuntime()
             return fighter.IsLocalPlayer==true or fighter.Player==LocalPlayer
         end)
         if not ok then return true end
-        return result==true
+        -- Some Knife/Melee subclasses expose neither field; those are
+        -- checked by the local PlayerScripts module hook instead.
+        return result==true or (fighter.IsLocalPlayer==nil and fighter.Player==nil)
     end
     local function getTargetRoot(model)
         if not model or not model:IsA('Model') then return nil end
@@ -498429,10 +498431,26 @@ local function __modV83KnifeBackstabRuntime()
         end
         return Vector2.new(pitch,yaw)
     end
+    -- v119: Share the knife's chosen target with the existing melee hit
+    -- encoder. That encoder can redirect its hit CFrame without changing
+    -- the visible camera, while the knife hook keeps the backstab yaw.
+    local function syncMeleeAim(part)
+        if not part or not enabled() then return end
+        local melee=rawget(env,'__MOD_OOKII_MELEE_RUNTIME')
+        if type(melee)~='table' or not melee.Alive then return end
+        local now=os.clock()
+        melee.LastTarget=part
+        melee.LastTargetAt=now
+        melee.Target=part.Parent
+        melee.TargetUntil=now+0.10
+        melee.LastContextRefresh=now
+        melee.ActiveAttackUntil=math.max(melee.ActiveAttackUntil or 0,now+0.32)
+    end
     local function setContext(part)
         Runtime.LastTarget=part
         Runtime.LastTargetAt=os.clock()
         Runtime.Target=part
+        syncMeleeAim(part)
     end
     local function getContextTarget()
         if not enabled() then return nil end
@@ -498504,6 +498522,7 @@ local function __modV83KnifeBackstabRuntime()
         task.spawn(function()
             task.wait(PRE_ATTACK_WAIT)
             if enabled() and Runtime.Token==token and validTarget(target) then
+                syncMeleeAim(target)
                 sendFacing(target,utility,remote)
                 -- PreRender handles further updates; avoid competing send loops.
             end
@@ -498624,6 +498643,9 @@ local function __modV83KnifeBackstabRuntime()
                 if not enabled() then return end
                 local target=getContextTarget()
                 if not target then return end
+                -- Keep the hit encoder targeting the same opponent even if
+                -- camera movement changes the ordinary melee target choice.
+                syncMeleeAim(target)
                 if os.clock()-lastFacingSent<ROTATION_INTERVAL then return end
                 sendFacing(target,utility,remote)
             end)
