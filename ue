@@ -143,7 +143,39 @@ local __modSilentGuardActive = __modSilentBoot
 local __modSilentManualOverride = false
 local __modSilentHotkeyToggle = false
 local __modSilentForceClose = false
-local __modAutoResuming = __modLaunchedByAutoLoad or __modReadFlag()
+-- v111: The teleport flag is a runtime switch, not the saved Config value.
+-- On a fresh manual launch, restore the selected profile's Auto Load state.
+-- Disabling Auto Load only affects this session until Overwrite is explicitly used.
+local function __modSavedAutoPreference()
+    if type(readfile)~='function' or type(isfile)~='function' then return nil end
+    local http=game:GetService('HttpService')
+    for _,folder in ipairs({'unnamed','Unnamed','UNNAMED','modified unnamed'}) do
+        local path=folder..'/settings/autoload.txt'
+        local ok,name=pcall(function()
+            if not isfile(path) then return nil end
+            return tostring(readfile(path)):match('^%s*(.-)%s*$')
+        end)
+        if ok and type(name)=='string' and name~='' and not name:find('[/\\]') then
+            local readOk,value=pcall(function()
+                local configPath=folder..'/settings/'..name..'.json'
+                if not isfile(configPath) then return nil end
+                local decoded=http:JSONDecode(readfile(configPath))
+                if type(decoded)~='table' or type(decoded.objects)~='table' then return nil end
+                for _,entry in pairs(decoded.objects) do
+                    if type(entry)=='table' and entry.idx=='auto_load_enabled'
+                        and entry.type=='Toggle' and type(entry.value)=='boolean' then
+                        return entry.value
+                    end
+                end
+                return nil
+            end)
+            if readOk and type(value)=='boolean' then return value end
+        end
+    end
+    return nil
+end
+local __modSavedAuto=__modSavedAutoPreference()
+local __modAutoResuming = __modLaunchedByAutoLoad or (__modSavedAuto==nil and __modReadFlag() or __modSavedAuto==true)
 sharedEnv.__MOD_AUTOLOAD_RESUME=nil
 local __modTeleportQueued=false
 local __modTeleportConnection=nil
@@ -681,9 +713,10 @@ function Native.library(captures)
             return resultOrError
         end
         function uiLibrary:AttemptSave()
-            if uiLibrary.SaveManager then
-                uiLibrary.SaveManager:Save()
-            end
+            -- v111: UI interactions are in-memory only. The config Save button
+            -- (Overwrite/Create) is the only path that commits a profile.
+            -- Runtime flags such as Auto Load remain independent of JSON configs.
+            return
         end
         function uiLibrary:Create(classOrInstance, properties)
             local instance3 = classOrInstance
@@ -4510,6 +4543,18 @@ function Native.tabBox(captures)
                 local originalDropdown = panel.AddDropdown
                 if type(originalDropdown) == 'function' then
                     panel.AddDropdown = function(self, id, options)
+                        -- v109: Utility is selectable in Rage Attack Mode alongside
+                        -- the native primary/secondary/melee weapon slots.
+                        if id == 'ragebot_weapon' and type(options)=='table' then
+                            local values=options.Values
+                            if type(values)=='table' then
+                                local hasUtility=false
+                                for _,v in pairs(values) do
+                                    if tostring(v):lower()=='utility' then hasUtility=true;break end
+                                end
+                                if not hasUtility then table.insert(values,'utility') end
+                            end
+                        end
                         -- v79: extend the native Rage settings multi-select in place.
                         if id == 'ragebot_settings' and type(options)=='table' then
                             local values=options.Values
@@ -4553,6 +4598,20 @@ function Native.tabBox(captures)
                                             toggle:SetValue(not toggle.Value)
                                         end
                                     end,
+                                })
+                            end
+                            local unkoToggle = self:AddToggle('mod_unko_mode', {
+                                Text = 'Unko Mode', Default = false,
+                                Callback = function(value)
+                                    local e=(getgenv and getgenv()) or _G
+                                    local setter=rawget(e,'__MOD_UNKO_SET')
+                                    if type(setter)=='function' then setter(value) end
+                                end,
+                            })
+                            if unkoToggle and type(unkoToggle.AddKeyPicker)=='function' then
+                                unkoToggle:AddKeyPicker('mod_unko_mode_keybind', {
+                                    Default='None', Mode='Toggle', SyncToggleState=true,
+                                    Text='Unko Mode keybind',
                                 })
                             end
                             local baitToggle = self:AddToggle('yurei_baiting', {
@@ -5351,6 +5410,13 @@ function Native.tab(captures)
             addToggle(queue,'auto_queue_enabled','enabled')
             addDropdown(queue,'auto_queue_mode','Game Mode',
                 {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
+            -- v110: Auto Map. The map dump exposes a MapSlot UI and Duels.Vote,
+            -- but not the Vote payload schema; use the game's own voting buttons.
+            local map=automation:AddTab('auto map')
+            map:AddToggle('mod_v110_auto_map_enabled',{Text='Auto Map',Default=false})
+            map:AddDropdown('mod_v110_auto_map_selection',{
+                Text='Map',Values={'Arena'},Default='Arena',AllowNull=false,
+            })
             local ban=automation:AddTab('auto ban')
             addToggle(ban,'autoban_maps','ban random map')
             addSlider(ban,'autoban_map_delay','map ban delay',0,0,5)
@@ -5512,7 +5578,7 @@ function Native.tab(captures)
             -- v67: Rank ESP / Glow ESP removed
             __modV24EffectsGroup()
             __modV66Loadout(group,value038)
-            __modV66Queue()
+            -- v108: Native Auto Queue owns the UI; do not inject a duplicate standalone group.
             return __modV86SkyboxGroup(__modV86AvatarGroup(__modV46ManualRageSelector(__modV19GroupESP(group,value038)),value038))
         end
         function tab:AddRightGroupbox(value040)
@@ -5557,7 +5623,7 @@ function Native.tab(captures)
             -- v67: Rank ESP / Glow ESP removed
             __modV24EffectsGroup()
             __modV66Loadout(group,value040)
-            __modV66Queue()
+            -- v108: Native Auto Queue owns the UI; do not inject a duplicate standalone group.
             return __modV86SkyboxGroup(__modV86AvatarGroup(__modV46ManualRageSelector(__modV19GroupESP(group,value040)),value040))
         end
         function tab:AddLeftTabbox(value042)
@@ -495325,28 +495391,156 @@ function Backend.loadProgramData()
     return data
 end
 
--- God Mode v90: controller sourced from Anal_Kill_Triggerbot_Body_Fixed(4).txt.
+-- God Mode v106: native controller from mod(5).txt (Heartbeat + camera-priority restore).
 -- The existing native yurei_god_mode toggle and keypicker are not recreated.
 local function startGodModeController()
+    local env = getgenv and getgenv() or _G
+    local rs = game:GetService('RunService')
+    local player = game:GetService('Players').LocalPlayer
+    local active, root, original, voidPosition = false, nil, nil, nil
+    local heartbeat, renderName = nil, 'YureiGodNativeRender'
+    local rng = Random.new()
+    local alive = true
+    -- Snapshot conflicting toggles before God Mode starts.
+    local conflictingIds = {
+        'ragebot_enabled',
+        'movement_fly',
+        'anti_aim_enabled',
+        'anti_aim_floor_hide', -- Underground / floor-hide option
+    }
+    local savedStates = nil
+
+    local function getToggle(id)
+        local toggles = rawget(env, 'Toggles')
+        return type(toggles) == 'table' and toggles[id] or nil
+    end
+    local function disableConflicts()
+        savedStates = {}
+        for _, id in ipairs(conflictingIds) do
+            local toggle = getToggle(id)
+            if toggle and type(toggle.SetValue) == 'function' then
+                savedStates[id] = toggle.Value == true
+                if toggle.Value == true then
+                    pcall(function() toggle:SetValue(false) end)
+                end
+            end
+        end
+    end
+    local function restoreConflicts()
+        if not savedStates then return end
+        local states = savedStates
+        savedStates = nil
+        for _, id in ipairs(conflictingIds) do
+            local prior = states[id]
+            local toggle = getToggle(id)
+            if prior ~= nil and toggle and type(toggle.SetValue) == 'function' then
+                pcall(function() toggle:SetValue(prior) end)
+            end
+        end
+    end
+    -- Restore only if the root is still at our own Void position.
+    -- Never overwrite a position written by Fly or another controller.
+    local function restore()
+        if root and original and voidPosition and root.Parent then
+            pcall(function()
+                if (root.Position - voidPosition).Magnitude < 10000 then
+                    root.CFrame = original
+                end
+            end)
+        end
+        original, voidPosition = nil, nil
+    end
+    local function stop()
+        active = false
+        if heartbeat then heartbeat:Disconnect(); heartbeat = nil end
+        pcall(function() rs:UnbindFromRenderStep(renderName) end)
+        restore()
+        root = nil
+    end
+    env.__YUREI_GOD_SET = function(value)
+        if not alive then return end
+        stop()
+        if value ~= true then
+            restoreConflicts()
+            return
+        end
+        -- Turn off conflicting character controllers without touching
+        -- the proven Heartbeat / RenderStep Void timing.
+        disableConflicts()
+        active = true
+        -- Restore immediately before the normal camera pass, not at the
+        -- beginning of rendering where other character controllers may run.
+        rs:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value - 2, restore)
+        heartbeat = rs.Heartbeat:Connect(function()
+            if not active or not alive or rawget(env, '__MOD_ACTIVE_MODE') ~= 'god' then restore(); return end
+            local character = player.Character
+            local current = character and character:FindFirstChild('HumanoidRootPart')
+            if not current then restore(); root = nil; return end
+            if current ~= root then restore(); root = current end
+            -- Do not suppress God Mode based on Fly toggle state.
+            -- If another controller already moved the root, never use a
+            -- remote Void position as the new starting point.
+            if original ~= nil then restore() end
+            -- A previous Void position that survived restoration must never
+            -- become the next base position. Skip this frame instead.
+            if voidPosition ~= nil then return end
+            local cf = root.CFrame
+            original = cf
+            local angle = rng:NextNumber(0, math.pi * 2)
+            local dist = rng:NextNumber(100000000, 150000000)
+            local pos = cf.Position + Vector3.new(math.cos(angle) * dist, 0, math.sin(angle) * dist)
+            local axis = rng:NextInteger(1, 3)
+            if axis == 1 then pos = Vector3.new(1073741824, pos.Y, pos.Z)
+            elseif axis == 2 then pos = Vector3.new(pos.X, 1073741824, pos.Z)
+            else pos = Vector3.new(pos.X, pos.Y, 1073741824) end
+            voidPosition = pos
+            pcall(function() root.CFrame = cf - cf.Position + pos end)
+        end)
+    end
+    env.__MOD_GOD_CONTROLLER_CLEANUP = function()
+        alive = false
+        stop()
+        restoreConflicts()
+        env.__YUREI_GOD_SET = nil
+    end
+    local lib = rawget(env, 'Library')
+    if type(lib) == 'table' and typeof(lib.ScreenGui) == 'Instance' then
+        lib.ScreenGui.Destroying:Connect(function()
+            if type(env.__MOD_GOD_CONTROLLER_CLEANUP) == 'function' then env.__MOD_GOD_CONTROLLER_CLEANUP() end
+        end)
+    end
+end
+
+-- Initialize the controller before the VM constructs the native toggle.
+startGodModeController()
+
+-- v107: Unko Mode uses the original God Mode implementation from Anal_Kill(5).
+-- Its state is isolated; existing God Mode and its keybind remain unchanged.
+local function startUnkoModeController()
     local env=(getgenv and getgenv()) or _G
-    local Library={Unloaded=false}
-    local state={RuntimeCleanups={},MovementSwitching=false}
-    local __ookiiTamatamaState=state
-    state.IsCurrent=function()
-        return not Library.Unloaded and env.__MOD_GOD_CONTROLLER_STOPPED~=true
+    local Library=setmetatable({}, {__index=function(_,k)
+        if k=='Unloaded' then
+            local lib=rawget(env,'Library')
+            return type(lib)=='table' and lib.Unloaded==true
+        end
+    end})
+    local __ookiiTamatamaState={RuntimeCleanups={},MovementOwner=nil}
+    __ookiiTamatamaState.IsCurrent=function() return rawget(env,'__MOD_UNKO_CONTROLLER')==__ookiiTamatamaState end
+    __ookiiTamatamaState.MovementAllowed=function(name)
+        if name~='UnkoMode' then return false end
+        local mode=rawget(env,'__MOD_ACTIVE_MODE')
+        return mode~='god' and mode~='rage' and mode~='bait'
     end
-    state.ClaimMovement=function(_) end
-    state.MovementAllowed=function(id)
-        return id=='GodMode' and rawget(env,'__MOD_ACTIVE_MODE')=='god'
-    end
-    -- The reference RealPosition hooks are optional; omitting the marker
-    -- does not affect the actual God Mode position transitions.
-do
+    __ookiiTamatamaState.ClaimMovement=function(name) __ookiiTamatamaState.MovementOwner=name end
+    __ookiiTamatamaState.RealPositionClear=function() end
+    __ookiiTamatamaState.RealPositionPush=function() end
+    env.__MOD_UNKO_CONTROLLER=__ookiiTamatamaState
+    do
 local GM_Run=game:GetService('RunService')
 local GM_Players=game:GetService('Players')
 local GM_Local=GM_Players.LocalPlayer
 local GM_Rng=Random.new()
-__ookiiTamatamaState.GodMode={
+__ookiiTamatamaState.UnkoMode={
 Enabled=false,
 Distance=555555555555555,
 TravelAxis=GM_Rng:NextInteger(1,3),
@@ -495365,10 +495559,10 @@ PostConnection=nil,
 PreConnection=nil,
 HeartbeatConnection=nil,
 CharacterConnection=nil,
-RenderName='OokiiTamatama_GodMode_Render',
+RenderName='OokiiTamatama_UnkoMode_Render',
 }
-function __ookiiTamatamaState.GodMode.Restore()
-local gm=__ookiiTamatamaState.GodMode
+function __ookiiTamatamaState.UnkoMode.Restore()
+local gm=__ookiiTamatamaState.UnkoMode
 local saved=gm.SavedCFrame
 if not saved then return end
 local linear=gm.SavedLinearVelocity
@@ -495384,8 +495578,8 @@ if typeof(angular)=='Vector3' then gm.Root.AssemblyAngularVelocity=angular end
 end)
 end
 end
-function __ookiiTamatamaState.GodMode.RandomXYZ(clientCFrame)
-local gm=__ookiiTamatamaState.GodMode
+function __ookiiTamatamaState.UnkoMode.RandomXYZ(clientCFrame)
+local gm=__ookiiTamatamaState.UnkoMode
 local distance=gm.Distance
 local origin=clientCFrame.Position
 local axis,sign=gm.TravelAxis,gm.TravelSign
@@ -495404,32 +495598,32 @@ end
 return CFrame.new(origin+offset)*CFrame.fromOrientation(
 GM_Rng:NextNumber(0,2*math.pi),GM_Rng:NextNumber(0,2*math.pi),GM_Rng:NextNumber(0,2*math.pi))
 end
-function __ookiiTamatamaState.GodMode.CanRun()
-local gm=__ookiiTamatamaState.GodMode
+function __ookiiTamatamaState.UnkoMode.CanRun()
+local gm=__ookiiTamatamaState.UnkoMode
 return gm.Enabled and __ookiiTamatamaState.IsCurrent() and not Library.Unloaded
 and gm.Character==GM_Local.Character and gm.Root and gm.Root.Parent
 and gm.Humanoid and gm.Humanoid.Parent and gm.Humanoid.Health>0
 end
-function __ookiiTamatamaState.GodMode.Step()
-local gm=__ookiiTamatamaState.GodMode
+function __ookiiTamatamaState.UnkoMode.Step()
+local gm=__ookiiTamatamaState.UnkoMode
 if gm.Enabled then
 local character=GM_Local.Character
 local root=character and character:FindFirstChild('HumanoidRootPart')
 local humanoid=character and character:FindFirstChildOfClass('Humanoid')
 if character~=gm.Character or root~=gm.Root or humanoid~=gm.Humanoid then
-__ookiiTamatamaState.GodMode.Restore()
+__ookiiTamatamaState.UnkoMode.Restore()
 gm.Generation+=1
 gm.Character=character;gm.Root=root;gm.Humanoid=humanoid;gm.ServerCFrame=nil
-if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('God Mode') end
+if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('Unko Mode') end
 end
 end
-if not __ookiiTamatamaState.GodMode.CanRun() or __ookiiTamatamaState.MovementSwitching
-or (__ookiiTamatamaState.MovementAllowed and not __ookiiTamatamaState.MovementAllowed('GodMode')) then
-__ookiiTamatamaState.GodMode.Restore()
-if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('God Mode') end
+if not __ookiiTamatamaState.UnkoMode.CanRun() or __ookiiTamatamaState.MovementSwitching
+or (__ookiiTamatamaState.MovementAllowed and not __ookiiTamatamaState.MovementAllowed('UnkoMode')) then
+__ookiiTamatamaState.UnkoMode.Restore()
+if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('Unko Mode') end
 return
 end
-__ookiiTamatamaState.GodMode.Restore()
+__ookiiTamatamaState.UnkoMode.Restore()
 local root=gm.Root
 local clientCFrame=root.CFrame
 local p=clientCFrame.Position
@@ -495441,26 +495635,26 @@ gm.SavedLinearVelocity=root.AssemblyLinearVelocity
 gm.SavedAngularVelocity=root.AssemblyAngularVelocity
 local finalCFrame=nil
 local ok=pcall(function()
-finalCFrame=__ookiiTamatamaState.GodMode.RandomXYZ(clientCFrame)
+finalCFrame=__ookiiTamatamaState.UnkoMode.RandomXYZ(clientCFrame)
 root.CFrame=finalCFrame
 finalCFrame=root.CFrame
 gm.ServerCFrame=finalCFrame
 end)
 if not ok then
 gm.ServerCFrame=nil
-__ookiiTamatamaState.GodMode.Restore()
-if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('God Mode') end
+__ookiiTamatamaState.UnkoMode.Restore()
+if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('Unko Mode') end
 elseif finalCFrame and type(__ookiiTamatamaState.RealPositionPush)=='function' then
-__ookiiTamatamaState.RealPositionPush(finalCFrame,'God Mode')
+__ookiiTamatamaState.RealPositionPush(finalCFrame,'Unko Mode')
 end
 end
-function __ookiiTamatamaState.GodMode.Bind(character)
-local gm=__ookiiTamatamaState.GodMode
+function __ookiiTamatamaState.UnkoMode.Bind(character)
+local gm=__ookiiTamatamaState.UnkoMode
 gm.Generation+=1
 local generation=gm.Generation
-__ookiiTamatamaState.GodMode.Restore()
+__ookiiTamatamaState.UnkoMode.Restore()
 gm.Character=character;gm.Root=nil;gm.Humanoid=nil;gm.ServerCFrame=nil
-if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('God Mode') end
+if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('Unko Mode') end
 if not character then return end
 local readyRoot=character:FindFirstChild('HumanoidRootPart')
 local readyHum=character:FindFirstChildOfClass('Humanoid')
@@ -495475,37 +495669,37 @@ if not gm.Enabled or generation~=gm.Generation or GM_Local.Character~=character 
 if root and humanoid then gm.Root=root;gm.Humanoid=humanoid end
 end)
 end
-function __ookiiTamatamaState.GodMode.StartRender()
-local gm=__ookiiTamatamaState.GodMode
+function __ookiiTamatamaState.UnkoMode.StartRender()
+local gm=__ookiiTamatamaState.UnkoMode
 if gm.RenderBound or gm.RenderConnection then return end
 local ok=pcall(function()
-GM_Run:BindToRenderStep(gm.RenderName,Enum.RenderPriority.First.Value,__ookiiTamatamaState.GodMode.Restore)
+GM_Run:BindToRenderStep(gm.RenderName,Enum.RenderPriority.First.Value,__ookiiTamatamaState.UnkoMode.Restore)
 end)
-if ok then gm.RenderBound=true else gm.RenderConnection=GM_Run.RenderStepped:Connect(__ookiiTamatamaState.GodMode.Restore) end
+if ok then gm.RenderBound=true else gm.RenderConnection=GM_Run.RenderStepped:Connect(__ookiiTamatamaState.UnkoMode.Restore) end
 end
-function __ookiiTamatamaState.GodMode.StopRender()
-local gm=__ookiiTamatamaState.GodMode
+function __ookiiTamatamaState.UnkoMode.StopRender()
+local gm=__ookiiTamatamaState.UnkoMode
 if gm.RenderBound then pcall(function() GM_Run:UnbindFromRenderStep(gm.RenderName) end);gm.RenderBound=false end
 if gm.RenderConnection then gm.RenderConnection:Disconnect();gm.RenderConnection=nil end
-__ookiiTamatamaState.GodMode.Restore()
+__ookiiTamatamaState.UnkoMode.Restore()
 end
-function __ookiiTamatamaState.GodMode.SetEnabled(value)
-local gm=__ookiiTamatamaState.GodMode
+function __ookiiTamatamaState.UnkoMode.SetEnabled(value)
+local gm=__ookiiTamatamaState.UnkoMode
 value=value==true
 if gm.Enabled==value then return end
 gm.Enabled=value
 if value then
-__ookiiTamatamaState.ClaimMovement('GodMode')
-__ookiiTamatamaState.GodMode.StartRender()
-__ookiiTamatamaState.GodMode.Bind(GM_Local.Character)
-gm.CharacterConnection=GM_Local.CharacterAdded:Connect(function(character) __ookiiTamatamaState.GodMode.Bind(character) end)
+__ookiiTamatamaState.ClaimMovement('UnkoMode')
+__ookiiTamatamaState.UnkoMode.StartRender()
+__ookiiTamatamaState.UnkoMode.Bind(GM_Local.Character)
+gm.CharacterConnection=GM_Local.CharacterAdded:Connect(function(character) __ookiiTamatamaState.UnkoMode.Bind(character) end)
 if GM_Run.PreSimulation then
-gm.PreConnection=GM_Run.PreSimulation:Connect(__ookiiTamatamaState.GodMode.Restore)
+gm.PreConnection=GM_Run.PreSimulation:Connect(__ookiiTamatamaState.UnkoMode.Restore)
 end
 if GM_Run.PostSimulation then
-gm.PostConnection=GM_Run.PostSimulation:Connect(__ookiiTamatamaState.GodMode.Step)
+gm.PostConnection=GM_Run.PostSimulation:Connect(__ookiiTamatamaState.UnkoMode.Step)
 else
-gm.HeartbeatConnection=GM_Run.Heartbeat:Connect(__ookiiTamatamaState.GodMode.Step)
+gm.HeartbeatConnection=GM_Run.Heartbeat:Connect(__ookiiTamatamaState.UnkoMode.Step)
 end
 else
 gm.Generation+=1
@@ -495513,27 +495707,36 @@ if gm.PreConnection then gm.PreConnection:Disconnect();gm.PreConnection=nil end
 if gm.PostConnection then gm.PostConnection:Disconnect();gm.PostConnection=nil end
 if gm.HeartbeatConnection then gm.HeartbeatConnection:Disconnect();gm.HeartbeatConnection=nil end
 if gm.CharacterConnection then gm.CharacterConnection:Disconnect();gm.CharacterConnection=nil end
-__ookiiTamatamaState.GodMode.StopRender()
-if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('God Mode') end
+__ookiiTamatamaState.UnkoMode.StopRender()
+if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('Unko Mode') end
 gm.ServerCFrame=nil;gm.Root=nil;gm.Humanoid=nil;gm.Character=nil
-if __ookiiTamatamaState.MovementOwner=='GodMode' then __ookiiTamatamaState.MovementOwner=nil end
+if __ookiiTamatamaState.MovementOwner=='UnkoMode' then __ookiiTamatamaState.MovementOwner=nil end
 end
 end
-__ookiiTamatamaState.RuntimeCleanups.GodModeStop=function() __ookiiTamatamaState.GodMode.SetEnabled(false) end
+__ookiiTamatamaState.RuntimeCleanups.UnkoModeStop=function() __ookiiTamatamaState.UnkoMode.SetEnabled(false) end
 end
-
-    env.__YUREI_GOD_SET=function(value)
-        state.GodMode.SetEnabled(value==true)
     end
-    -- The UI is constructed after this controller is initialized. Release
-    -- all connections if the application is unloaded or the UI is destroyed.
-    env.__MOD_GOD_CONTROLLER_CLEANUP=function()
-        Library.Unloaded=true
-        state.GodMode.SetEnabled(false)
-        if env.__YUREI_GOD_SET then env.__YUREI_GOD_SET=nil end
+    local function setter(v)
+        if env.__MOD_UNKO_CONTROLLER~=__ookiiTamatamaState then return end
+        if v==true then
+            local toggles=rawget(env,'Toggles')
+            if type(toggles)=='table' then
+                for _,id in ipairs({'yurei_god_mode','ragebot_enabled','yurei_baiting'}) do
+                    local t=toggles[id]
+                    if t and t.Value==true and type(t.SetValue)=='function' then pcall(t.SetValue,t,false) end
+                end
+            end
+        end
+        __ookiiTamatamaState.UnkoMode.SetEnabled(v==true)
+    end
+    env.__MOD_UNKO_SET=setter
+    env.__MOD_UNKO_CLEANUP=function()
+        __ookiiTamatamaState.UnkoMode.SetEnabled(false)
+        if env.__MOD_UNKO_SET==setter then env.__MOD_UNKO_SET=nil end
+        if env.__MOD_UNKO_CONTROLLER==__ookiiTamatamaState then env.__MOD_UNKO_CONTROLLER=nil end
     end
 end
-startGodModeController()
+startUnkoModeController()
 
 local function __modModeController()
     local env=(getgenv and getgenv()) or _G
@@ -495578,6 +495781,13 @@ local function __modModeController()
         if switching then return end
         switching=true
         local old=active
+        if name=='rage' or name=='god' or name=='bait' then
+            local all=rawget(env,'Toggles')
+            local unko=type(all)=='table' and all.mod_unko_mode
+            if unko and unko.Value==true and type(unko.SetValue)=='function' then
+                pcall(unko.SetValue,unko,false)
+            end
+        end
         -- Only the current controller may move the character.
         if old=='god' and name~='god' then
             local f=rawget(env,'__YUREI_GOD_SET')
@@ -495611,6 +495821,8 @@ local function __modModeController()
     end
     local function resumeRage()
         if not wantedRage or runnerGod or active=='bait' or active=='god' then return end
+        local ut=rawget(env,'Toggles')
+        if type(ut)=='table' and ut.mod_unko_mode and ut.mod_unko_mode.Value==true then return end
         local t=toggle('rage')
         if t and not t.Value and type(t.SetValue)=='function' then
             pcall(t.SetValue,t,true)
@@ -498471,6 +498683,18 @@ local function __modV84NormalTouchFly()
 end
 
 local result = runApplication()
+-- v107 cleanup for standalone Unko Mode controller.
+do
+    local e=(getgenv and getgenv()) or _G
+    local lib=rawget(e,'Library')
+    local cleanup=rawget(e,'__MOD_UNKO_CLEANUP')
+    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' and type(cleanup)=='function' then
+        lib.ScreenGui.Destroying:Connect(function()
+            cleanup()
+            if e.__MOD_UNKO_CLEANUP==cleanup then e.__MOD_UNKO_CLEANUP=nil end
+        end)
+    end
+end
 -- Bind the reference God Mode cleanup after the native library is available.
 do
     local e=(getgenv and getgenv()) or _G
@@ -498508,6 +498732,24 @@ do
                 pcall(function() lib:Toggle() end)
                 __modSilentForceClose=false
             end
+        end
+    end
+end
+-- v112: Manual execution must always open the window, independent of the
+-- saved Silent Load option. Only the teleport bootstrap may start hidden.
+if not __modLaunchedByAutoLoad then
+    __modSilentBoot=false
+    __modSilentGuardActive=false
+    __modSilentFirstTogglePending=false
+    __modSilentManualOverride=true
+    __modSilentForceClose=false
+    local lib=rawget(sharedEnv,'Library')
+    if type(lib)=='table' and type(lib.Toggle)=='function' then
+        local visible=false
+        pcall(function() visible=lib.Toggled==true end)
+        if not visible then
+            local ok,err=pcall(function() lib:Toggle() end)
+            if not ok then warn('[Mod Silent Load] Manual UI open failed: '..tostring(err)) end
         end
     end
 end
@@ -500705,6 +500947,160 @@ do
         pcall(applySky)
     end)
 
+end
+
+-- v111: Auto Map reads the game's current voting cards and uses their UI buttons.
+-- Do not hard-code Vote RemoteEvent arguments: the payload varies by game version.
+do
+    local scope=(getgenv and getgenv()) or _G
+    local player=game:GetService('Players').LocalPlayer
+    local library=rawget(scope,'Library')
+    local running=true
+    local known={Arena=true}
+    local lastList=''
+    local lastVoteKey=nil
+    local lastVoteAt=0
+    local function getControl(id,option)
+        local registry=rawget(scope,option and 'Options' or 'Toggles')
+        return type(registry)=='table' and registry[id] or nil
+    end
+    local function trim(s)
+        return tostring(s or ''):match('^%s*(.-)%s*$')
+    end
+    local function visible(obj)
+        local node=obj
+        while node and node:IsA('GuiObject') do
+            if not node.Visible then return false end
+            node=node.Parent
+        end
+        return true
+    end
+    local function getVoteEntry(slot)
+        if not slot:IsA('GuiObject') or slot.Name~='MapSlot' or not visible(slot) then return nil end
+        local button=slot:FindFirstChild('Button',true)
+        if not (button and button:IsA('GuiButton') and visible(button)) then
+            for _,obj in ipairs(slot:GetDescendants()) do
+                if obj:IsA('GuiButton') and visible(obj) then button=obj;break end
+            end
+        end
+        if not button or not button:IsA('GuiButton') then return nil end
+        local title=button:FindFirstChild('Title',true) or slot:FindFirstChild('Title',true)
+        if not (title and (title:IsA('TextLabel') or title:IsA('TextButton'))) then
+            for _,obj in ipairs(slot:GetDescendants()) do
+                if obj:IsA('TextLabel') and obj.Visible and trim(obj.Text)~='' then
+                    title=obj;break
+                end
+            end
+        end
+        local name=title and trim(title.Text)
+        if not name or name=='' then return nil end
+        return {name=name,button=button,slot=slot}
+    end
+    local function update()
+        local gui=player and player:FindFirstChildOfClass('PlayerGui')
+        if not gui then return end
+        local toggle=getControl('mod_v110_auto_map_enabled',false)
+        local picker=getControl('mod_v110_auto_map_selection',true)
+        local selected=picker and picker.Value
+        if type(selected)=='table' then
+            for k,v in pairs(selected) do if v==true then selected=k;break end end
+        end
+        local enabled=toggle and toggle.Value==true
+        local entries={}
+        local unique={}
+        -- No full hierarchy scan when voting is disabled except for building the list.
+        for _,obj in ipairs(gui:GetDescendants()) do
+            if obj.Name=='MapSlot' then
+                local entry=getVoteEntry(obj)
+                if entry and not unique[entry.name] then
+                    unique[entry.name]=true
+                    known[entry.name]=true
+                    entries[#entries+1]=entry
+                end
+            end
+        end
+        local names={}
+        for name in pairs(known) do names[#names+1]=name end
+        table.sort(names)
+        local signature=table.concat(names,'\n')
+        if picker and signature~=lastList and type(picker.SetValues)=='function' then
+            lastList=signature
+            pcall(function()
+                picker:SetValues(names)
+                if type(selected)=='string' and selected~='' and known[selected]
+                    and type(picker.SetValue)=='function' then
+                    picker:SetValue(selected)
+                end
+            end)
+        end
+        if not enabled or type(selected)~='string' or selected=='' then return end
+        for _,entry in ipairs(entries) do
+            if entry.name==selected then
+                local key=entry.button
+                local now=os.clock()
+                -- Reattempt only after cooldown; do not flood vote handlers every frame.
+                if key~=lastVoteKey or now-lastVoteAt>=5 then
+                    lastVoteKey=key
+                    lastVoteAt=now
+                    local ok,err=pcall(function() entry.button:Activate() end)
+                    if not ok and not scope.__MOD_V111_MAP_WARNED then
+                        scope.__MOD_V111_MAP_WARNED=true
+                        warn('[Auto Map] Button activation failed: '..tostring(err))
+                    end
+                end
+                return
+            end
+        end
+        lastVoteKey=nil
+    end
+    task.spawn(function()
+        while running do
+            local ok,err=pcall(update)
+            if not ok and not scope.__MOD_V111_MAP_ERROR then
+                scope.__MOD_V111_MAP_ERROR=true
+                warn('[Auto Map] '..tostring(err))
+            end
+            task.wait(.5)
+        end
+    end)
+    if type(library)=='table' and typeof(library.ScreenGui)=='Instance' then
+        library.ScreenGui.Destroying:Connect(function() running=false end)
+    end
+end
+
+-- Utility is an equipment slot, not an attack target: suspend Rage while
+-- selected so the native VM cannot escape/teleport as a fallback.
+do
+    local scope=(getgenv and getgenv()) or _G
+    local library=rawget(scope,'Library')
+    local alive=true
+    local suspended=false
+    local function loop()
+        local opts=rawget(scope,'Options')
+        local toggles=rawget(scope,'Toggles')
+        local attack=type(opts)=='table' and opts.ragebot_weapon
+        local rage=type(toggles)=='table' and toggles.ragebot_enabled
+        if not attack or not rage then return end
+        local value=attack.Value
+        if type(value)=='table' then value=value[1] end
+        if tostring(value):lower()=='utility' then
+            if rage.Value==true and type(rage.SetValue)=='function' then
+                suspended=true
+                rage:SetValue(false)
+            end
+        elseif suspended then
+            suspended=false
+            if rage.Value==false and type(rage.SetValue)=='function' then
+                rage:SetValue(true)
+            end
+        end
+    end
+    task.spawn(function()
+        while alive do pcall(loop);task.wait(.12) end
+    end)
+    if type(library)=='table' and typeof(library.ScreenGui)=='Instance' then
+        library.ScreenGui.Destroying:Connect(function() alive=false end)
+    end
 end
 
 __modV62BootPhase('poststartup: complete')
