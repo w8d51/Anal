@@ -133,14 +133,17 @@ local function __modSilentFromSelectedConfig()
     end
     return false
 end
-local __modSilentBoot = rawget(sharedEnv,'__MOD_AUTOLOAD_RESUME')==true
-    or __modReadSilentFlag() or __modSilentFromSelectedConfig()
+-- v102: A manual executor run is interactive even when Silent Load is saved.
+-- Silent mode applies only to the Auto Load teleport/resume launcher.
+local __modLaunchedByAutoLoad = rawget(sharedEnv,'__MOD_AUTOLOAD_RESUME')==true
+local __modSilentBoot = __modLaunchedByAutoLoad
+    and (__modReadSilentFlag() or __modSilentFromSelectedConfig())
 local __modSilentFirstTogglePending = __modSilentBoot
 local __modSilentGuardActive = __modSilentBoot
 local __modSilentManualOverride = false
 local __modSilentHotkeyToggle = false
 local __modSilentForceClose = false
-local __modAutoResuming = __modSilentBoot or __modReadFlag()
+local __modAutoResuming = __modLaunchedByAutoLoad or __modReadFlag()
 sharedEnv.__MOD_AUTOLOAD_RESUME=nil
 local __modTeleportQueued=false
 local __modTeleportConnection=nil
@@ -3116,8 +3119,8 @@ function Native.toggle(captures)
         if capture00.Idx=='auto_load_silent' then
             local function syncSilent(on)
                 __modWriteSilentFlag(on==true)
-                __modSilentGuardActive=(on==true)
-                if on==true then
+                __modSilentGuardActive=(on==true and __modLaunchedByAutoLoad)
+                if __modSilentGuardActive then
                     __modSilentManualOverride=false
                     __modSilentFirstTogglePending=false
                     local library=capture03
@@ -3147,6 +3150,8 @@ function Native.toggle(captures)
                         Callback=function(on)
                             local scope=(getgenv and getgenv()) or _G
                             scope.__MOD_V83_KNIFE_BACKSTAB=(on==true)
+                            local runtime=rawget(scope,'__MOD_V83_KNIFE_RUNTIME')
+                            if type(runtime)=='table' then runtime.ToggleEnabled=(on==true) end
                         end,
                     })
                 end)
@@ -4679,11 +4684,8 @@ function Native.tabBox(captures)
                     local fn=rawget((getgenv and getgenv()) or _G,name)
                     if type(fn)=='function' then pcall(fn,...) end
                 end
-                -- v81: Show only the controls belonging to the selected Counter type.
-                -- Keep every slider registered so saved configs still restore hidden modes.
-                -- v94: Keep the returned slider widgets, rather than looking them
-                -- up through the public Options table (which is private in this UI).
-                -- This prevents all Counter types being left visible at once.
+                -- v104: Counter UI uses complete rows. Each native slider creates
+                -- separate label / bar / blank siblings; hide them as one unit.
                 local counterSliders={}
                 local modeGroups={
                     ['UE Counter']='ue',
@@ -4692,61 +4694,26 @@ function Native.tabBox(captures)
                     ['Solix Counter']='solix',
                 }
                 local selectedCounter='UE Counter'
-                -- v97: native slider uses a separate TextLabel ABOVE HolderFrame.
-                -- Hide both layout rows, not just the numeric bar, on every mode switch.
                 local function updateCounterVisibility()
                     local active=modeGroups[selectedCounter] or 'ue'
-                    local container=counter.Container
-                    local optionRegistry=(capture00 and capture00.Options) or {}
-                    for id,entry in pairs(counterSliders) do
-                        local visible=entry.Group==active
-                        local control=entry.Control or optionRegistry[id]
-                        local holder=entry.Holder or (control and (control.HolderFrame or control.Container))
-                        if typeof(holder)=='Instance' and holder:IsA('GuiObject') then
-                            holder.Visible=visible
-                        end
-                    end
-                    if typeof(container)=='Instance' then
-                        -- Cache label rows once the tab contents exist, but rescan
-                        -- when newly created/config-restored UI objects appear.
-                        local labels={}
-                        for _,desc in ipairs(container:GetDescendants()) do
-                            if (desc:IsA('TextLabel') or desc:IsA('TextButton')) then
-                                local ok,t=pcall(function() return desc.Text end)
-                                if ok and type(t)=='string' then
-                                    labels[t]=labels[t] or {}
-                                    labels[t][#labels[t]+1]=desc
-                                end
-                            end
-                        end
-                        for _,entry in pairs(counterSliders) do
-                            for _,label in ipairs(labels[entry.Title] or {}) do
-                                -- A label may have nested decoration; only hide
-                                -- its row inside this Counter tab, never the tab.
-                                local row=label
-                                while row.Parent and row.Parent~=container and row.Parent~=counter do
-                                    if not row.Parent:IsA('GuiObject') then break end
-                                    row=row.Parent
-                                end
-                                if row~=container and row~=counter and row:IsA('GuiObject') then
-                                    row.Visible=(entry.Group==active)
-                                end
+                    for _,entry in pairs(counterSliders) do
+                        local visible=(entry.Group==active)
+                        for _,row in ipairs(entry.Rows) do
+                            if typeof(row)=='Instance' and row:IsA('GuiObject') and row.Parent then
+                                row.Visible=visible
                             end
                         end
                     end
-                    if type(counter.Resize)=='function' then pcall(counter.Resize,counter) end
+                    if type(counter.Resize)=='function' then
+                        task.defer(function() pcall(counter.Resize,counter) end)
+                    end
                 end
-                -- v82: Enable first, Counter Type immediately below it.
-                -- The native keypicker supports Always/Toggle/Hold, but the mobile
-                -- context menu is not accessible; provide an explicit mode dropdown.
-                local counterOn=false
-                local keyMode='Toggle'
-                local picker=nil
                 local enabled=nil
+                local picker=nil
                 local lastApplied=nil
                 local function syncCounterRuntime()
                     if not enabled then return end
-                    local mode=(picker and picker.Mode) or keyMode
+                    local mode=(picker and picker.Mode) or 'Toggle'
                     local shouldRun=enabled.Value==true
                     if mode=='Hold' then
                         if picker and type(picker.GetState)=='function' then
@@ -4764,13 +4731,19 @@ function Native.tabBox(captures)
                 enabled=counter:AddToggle('mod_v78_counter_enabled',{
                     Text='Counter',Default=false,
                     Callback=function(v)
-                        counterOn=v==true
-                        if not enabled then
-                            invoke('__MOD_COUNTER_V78_SET',counterOn)
-                        else
-                            syncCounterRuntime()
-                        end
+                        if not enabled then invoke('__MOD_COUNTER_V78_SET',v==true)
+                        else syncCounterRuntime() end
                     end,
+                })
+                if enabled and type(enabled.AddKeyPicker)=='function' then
+                    picker=enabled:AddKeyPicker('mod_v78_counter_keybind',{
+                        Default='None',Mode='Toggle',Modes={'Always','Toggle','Hold'},
+                        SyncToggleState=true,Text='Counter keybind',
+                    })
+                end
+                counter:AddToggle('mod_v85_counter_aimlock',{
+                    Text='Counter Aim Lock',Default=false,
+                    Callback=function(v) invoke('__MOD_COUNTER_V85_AIMLOCK',v) end,
                 })
                 counter:AddDropdown('mod_v78_counter_mode',{
                     Text='Counter Type',Values={'UE Counter','ue counter v67','Kicia Counter','Solix Counter'},
@@ -4781,42 +4754,8 @@ function Native.tabBox(captures)
                         task.defer(updateCounterVisibility)
                     end,
                 })
-                counter:AddToggle('mod_v85_counter_visual',{
-                    Text='Desync Counter',Default=false,
-                    Callback=function(v) invoke('__MOD_COUNTER_V85_VISUAL',v) end,
-                })
-                counter:AddToggle('mod_v85_counter_aimlock',{
-                    Text='Counter Aim Lock',Default=false,
-                    Callback=function(v) invoke('__MOD_COUNTER_V85_AIMLOCK',v) end,
-                })
-                if enabled and type(enabled.AddKeyPicker)=='function' then
-                    picker=enabled:AddKeyPicker('mod_v78_counter_keybind',{
-                        Default='None',Mode='Toggle',Modes={'Always','Toggle','Hold'},
-                        SyncToggleState=true,Text='Counter keybind',
-                    })
-                end
-                counter:AddDropdown('mod_v82_counter_key_mode',{
-                    Text='Keybind Mode',Values={'Always','Toggle','Hold'},
-                    Default='Toggle',AllowNull=false,
-                    Callback=function(v)
-                        keyMode=type(v)=='table' and v[1] or v
-                        if keyMode~='Always' and keyMode~='Toggle' and keyMode~='Hold' then
-                            keyMode='Toggle'
-                        end
-                        if picker then
-                            picker.Mode=keyMode
-                            picker.SyncToggleState=(keyMode=='Toggle')
-                            if type(picker.Update)=='function' then pcall(picker.Update,picker) end
-                        end
-                        lastApplied=nil
-                        syncCounterRuntime()
-                    end,
-                })
-                -- Hold runs only while the bound key is pressed. Always does not
-                -- require a key; the Counter checkbox remains the master switch.
                 local counterConnection=nil
-                local run=game:GetService('RunService')
-                counterConnection=run.Heartbeat:Connect(function()
+                counterConnection=game:GetService('RunService').Heartbeat:Connect(function()
                     if not counter.Container or not counter.Container.Parent then
                         if counterConnection then counterConnection:Disconnect() end
                         counterConnection=nil
@@ -4830,16 +4769,35 @@ function Native.tabBox(captures)
                     capture00:GiveSignal(counterConnection)
                 end
                 local function slider(id,title,field,default,minimum,maximum,rounding,group)
+                    local container=counter.Container
+                    local before={}
+                    for _,child in ipairs(container:GetChildren()) do before[child]=true end
                     local created=counter:AddSlider(id,{
                         Text=title,Default=default,Min=minimum,Max=maximum,
                         Compact=false,HideMax=false,Rounding=rounding or 0,
                         Callback=function(v) invoke('__MOD_COUNTER_V78_PARAM',field,v) end,
                     })
-                    local holder=created and (created.HolderFrame or created.Container)
-                    counterSliders[id]={Group=group,Title=title,Control=created,Holder=holder}
-                    if typeof(holder)=='Instance' and holder:IsA('GuiObject') then
-                        holder.Visible=(group==(modeGroups[selectedCounter] or 'ue'))
+                    local rows={}
+                    -- Native AddSlider may create multiple direct children: a
+                    -- TextLabel, HolderFrame, and AddBlank spacing. Track all.
+                    for _,child in ipairs(container:GetChildren()) do
+                        if not before[child] and child:IsA('GuiObject') then
+                            rows[#rows+1]=child
+                        end
                     end
+                    if #rows==0 then
+                        local holder=created and (created.HolderFrame or created.Container)
+                        if typeof(holder)=='Instance' and holder:IsA('GuiObject') then
+                            local row=holder
+                            while row.Parent and row.Parent~=container and row.Parent:IsA('GuiObject') do
+                                row=row.Parent
+                            end
+                            rows[#rows+1]=row
+                        end
+                    end
+                    counterSliders[id]={Group=group,Rows=rows}
+                    local visible=(group==(modeGroups[selectedCounter] or 'ue'))
+                    for _,row in ipairs(rows) do row.Visible=visible end
                 end
                 slider('mod_v78_ctr_v67_cooldown','V67 TP Cooldown','V67Cooldown',.2,0,1,2,'v67')
                 slider('mod_v78_ctr_v67_distance','V67 Y Distance','V67Distance',500,100,1000,0,'v67')
@@ -7239,20 +7197,20 @@ function Native.recovered33_Tw(captures)
                 capture02.Toggled=false
                 pcall(function() capture02:FireEvent('VisibilityChanged',false) end)
             end
-            pcall(function() capture04[3][capture04[2]]=false end)
-            pcall(function() capture03.Enabled=false end)
-            pcall(function() capture10.Enabled=false end)
-            pcall(function() capture08.Enabled=false end)
-            pcall(function() capture09.Visible=false end)
+            if capture04[3][capture04[2]]~=false then pcall(function() capture04[3][capture04[2]]=false end) end
+            if capture03.Enabled~=false then pcall(function() capture03.Enabled=false end) end
+            if capture10.Enabled~=false then pcall(function() capture10.Enabled=false end) end
+            if capture08.Enabled~=false then pcall(function() capture08.Enabled=false end) end
+            if capture09.Visible~=false then pcall(function() capture09.Visible=false end) end
         end
         -- Startup monitor exits once the user explicitly opens the UI.
         task.spawn(function()
             while not control.stopped and not value016 do
                 if __modSilentGuardActive and not __modSilentManualOverride then
                     enforceSilentWindow()
-                    task.wait(0.10)
+                    task.wait(0.30)
                 else
-                    task.wait(0.25)
+                    task.wait(0.60)
                 end
             end
         end)
@@ -497987,7 +497945,6 @@ end
     local function setAimLock(value)
         ctr.AimLock:SetEnabled(value==true)
     end
-    env.__MOD_COUNTER_V85_VISUAL=setVisual
     env.__MOD_COUNTER_V85_AIMLOCK=setAimLock
     env.__MOD_COUNTER_V78_SET=setEnabled
     env.__MOD_COUNTER_V78_MODE=selectMode
@@ -498022,12 +497979,11 @@ end
         end
     end
     if type(toggles)=='table' then
-        if toggles.mod_v85_counter_visual and toggles.mod_v85_counter_visual.Value==true then setVisual(true) end
         if toggles.mod_v85_counter_aimlock and toggles.mod_v85_counter_aimlock.Value==true then setAimLock(true) end
     end
     if type(toggles)=='table' and toggles.mod_v78_counter_enabled and toggles.mod_v78_counter_enabled.Value==true then
-        local mode=type(options)=='table' and options.mod_v82_counter_key_mode
-        if not mode or mode.Value~='Hold' then setEnabled(true) end
+        local key=type(options)=='table' and options.mod_v78_counter_keybind
+        if not key or key.Mode~='Hold' then setEnabled(true) end
     end
     if library and typeof(library.ScreenGui)=='Instance' then
         library.ScreenGui.Destroying:Connect(function()
@@ -498035,7 +497991,6 @@ end
             ctrVisualStop()
             ctr.AimLock:SetEnabled(false)
             ctrSetEnabled(false,false)
-            rawset(env,'__MOD_COUNTER_V85_VISUAL',nil)
             rawset(env,'__MOD_COUNTER_V85_AIMLOCK',nil)
             if rawget(env,'__MOD_COUNTER_V78_SET')==setEnabled then
                 rawset(env,'__MOD_COUNTER_V78_SET',nil)
@@ -498071,8 +498026,19 @@ local function __modV83KnifeBackstabRuntime()
         StartSecondaryAttack=true,StartAlternateAttack=true,
         StartPrimaryShooting=true,StartPrimaryAttack=true}
     -- Integration only: existing UI toggle gates this standalone implementation.
+    -- Read the Knife toggle directly; never gate through Always Backstab.
+    -- The native UI may register later than this runtime and config may update it.
     local function enabled()
-        if not Runtime.Alive or rawget(env,'__MOD_V83_KNIFE_BACKSTAB')~=true then return false end
+        if not Runtime.Alive then return false end
+        local library=(rawget(env,'__OokiiTamatamaDeltaRuntime') or {}).Library
+            or rawget(env,'Library')
+        local toggles=type(library)=='table' and library.Toggles
+        local knifeToggle=type(toggles)=='table' and toggles.mod_v83_knife_backstab
+        local active=knifeToggle and knifeToggle.Value==true
+        if knifeToggle==nil then
+            active=rawget(env,'__MOD_V83_KNIFE_BACKSTAB')==true
+        end
+        if not active then return false end
         local mode=rawget(env,'__MOD_ACTIVE_MODE')
         return mode~='god' and mode~='bait'
     end
@@ -498237,6 +498203,33 @@ local function __modV83KnifeBackstabRuntime()
             if Runtime.Token==token then Runtime.Target=nil end
         end)
     end
+    local function beginKnifeAttack(utility,remote)
+        if not enabled() then return false end
+        local target=findTarget()
+        if not target then return false end
+        Runtime.Token+=1
+        local token=Runtime.Token
+        setContext(target)
+        -- All corrections are rotation-only; do not teleport or alter CFrame.
+        sendFacing(target,utility,remote)
+        sendFacing(target,utility,remote)
+        sendFacing(target,utility,remote)
+        task.spawn(function()
+            task.wait(PRE_ATTACK_WAIT)
+            if enabled() and Runtime.Token==token and validTarget(target) then
+                sendFacing(target,utility,remote)
+                startRotationLoop(target,utility,remote,token,0.65)
+            end
+        end)
+        return true
+    end
+    local lastAttackAt=0
+    local function beginIfNew(utility,remote)
+        local now=os.clock()
+        if now-lastAttackAt<0.045 then return end
+        lastAttackAt=now
+        return beginKnifeAttack(utility,remote)
+    end
     local function registerHook(module,method,utility,remote)
         if type(module)~='table' then return end
         local existingIdx
@@ -498252,21 +498245,7 @@ local function __modV83KnifeBackstabRuntime()
         if type(original)~='function' then return end
         local wrapper=function(self,...)
             if enabled() and isLocalItem(self) and ATTACK_METHODS[method] then
-                local target=findTarget()
-                if target then
-                    Runtime.Token+=1
-                    local token=Runtime.Token
-                    setContext(target)
-                    local info=self.Info
-                    local attackDelay=type(info)=='table' and tonumber(info.AttackDelay) or 0.3
-                    local duration=math.clamp((attackDelay or 0.3)+0.25,0.35,0.9)
-                    sendFacing(target,utility,remote)
-                    sendFacing(target,utility,remote)
-                    sendFacing(target,utility,remote)
-                    task.wait(PRE_ATTACK_WAIT)
-                    sendFacing(target,utility,remote)
-                    startRotationLoop(target,utility,remote,token,duration)
-                end
+                beginIfNew(utility,remote)
             end
             return original(self,...)
         end
@@ -498276,12 +498255,33 @@ local function __modV83KnifeBackstabRuntime()
                 Original=original,Wrapper=wrapper}
         end
     end
+    local toolConnection=nil
+    local equippedTool=nil
+    local characterConnections={}
+    local function isKnifeTool(tool)
+        return tool and tool:IsA('Tool')
+            and (tool.Name:lower():find('knife',1,true)~=nil
+              or tool.Name:lower():find('dagger',1,true)~=nil)
+    end
+    local function bindTool(tool,utility,remote)
+        if not isKnifeTool(tool) or tool==equippedTool then return end
+        if toolConnection then toolConnection:Disconnect();toolConnection=nil end
+        equippedTool=tool
+        toolConnection=tool.Activated:Connect(function()
+            if enabled() then beginIfNew(utility,remote) end
+        end)
+    end
     function Runtime.Stop()
         if not Runtime.Alive then return end
         Runtime.Alive=false
         Runtime.Token+=1
         Runtime.Target=nil
         Runtime.LastTarget=nil
+        if toolConnection then toolConnection:Disconnect();toolConnection=nil end
+        for _,connection in ipairs(characterConnections) do
+            pcall(function() connection:Disconnect() end)
+        end
+        table.clear(characterConnections)
         for _,entry in ipairs(Runtime.Hooks) do
             if entry.Module[entry.Method]==entry.Wrapper then
                 pcall(function() entry.Module[entry.Method]=entry.Original end)
@@ -498327,13 +498327,26 @@ local function __modV83KnifeBackstabRuntime()
         end
         hookAttack(melee)
         if knife~=melee then hookAttack(knife) end
-        return #Runtime.Hooks>0
+        -- Some weapon variants route attacks via Tool.Activated rather than
+        -- StartShooting. This fallback only runs for actual knife/dagger tools.
+        local character=LocalPlayer.Character
+        if equippedTool and (not character or equippedTool.Parent~=character) then
+            if toolConnection then toolConnection:Disconnect();toolConnection=nil end
+            equippedTool=nil
+        end
+        if character then
+            for _,item in ipairs(character:GetChildren()) do
+                if item:IsA('Tool') then bindTool(item,utility,remote) end
+            end
+        end
+        return #Runtime.Hooks>0 or toolConnection~=nil
     end
     task.spawn(function()
         while Runtime.Alive do
             if enabled() then pcall(install) end
             local elapsed=os.clock()-Runtime.StartTime
-            task.wait(elapsed<8 and 0.1 or 0.5)
+            -- React to weapon-module replacement without long attack blind spots.
+            task.wait(enabled() and 0.2 or (elapsed<8 and 0.1 or 1.5))
         end
     end)
     local lib=rawget(env,'Library')
@@ -498472,7 +498485,7 @@ do
     local lib=rawget(sharedEnv,'Library')
     if type(lib)=='table' then
         local opt=lib.Toggles and lib.Toggles.auto_load_silent
-        if opt and opt.Value==true then
+        if __modLaunchedByAutoLoad and opt and opt.Value==true then
             __modSilentGuardActive=true
             __modSilentManualOverride=false
             __modSilentFirstTogglePending=false
@@ -499304,7 +499317,7 @@ local function __modV19MeleeRange()
     task.spawn(function()
         while rt.Alive do
             pcall(installOnce)
-            task.wait(os.clock()-rt.InstallStarted<8 and 0.2 or 1.0)
+            task.wait(os.clock()-rt.InstallStarted<8 and 0.2 or 3.0)
         end
     end)
     local library=rawget(env,'Library')
@@ -499364,7 +499377,7 @@ do
     task.spawn(function()
         while skyWatch do
             pcall(applySky)
-            task.wait(0.7)
+            task.wait(4)
         end
     end)
     -- v93: avatar appearance identity token fixed; lobby icon updates and new GUI roots watched (no streak changes).
@@ -500611,11 +500624,12 @@ do
     -- Limit scanning to the game's PlayerGui. CoreGui/gethui includes executor and
     -- Roblox-owned UI and may trigger an expensive re-entrant tree scan.
 
-    -- v87: re-check the local PlayerGui after match/lobby UI reuse; watch new rows through DescendantAdded.
+    -- v102: DescendantAdded handles new lobby rows immediately.
+    -- A slower full scan is a safety-net for UI trees reparented after matches.
     local thisIdentity = env._SpooferIdentity
     task.spawn(function()
         while env._SpooferIdentity == thisIdentity do
-            task.wait(3)
+            task.wait(15)
             if env._SpooferIdentity ~= thisIdentity then break end
             local pg=LocalPlayer:FindFirstChildOfClass('PlayerGui')
             if pg then
