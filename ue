@@ -498030,14 +498030,14 @@ local function __modV83KnifeBackstabRuntime()
     -- The native UI may register later than this runtime and config may update it.
     local function enabled()
         if not Runtime.Alive then return false end
+        -- Knife Backstab has an independent state. Never read or require
+        -- exploits_always_backstab; allow config restore to set this toggle.
         local library=(rawget(env,'__OokiiTamatamaDeltaRuntime') or {}).Library
             or rawget(env,'Library')
         local toggles=type(library)=='table' and library.Toggles
         local knifeToggle=type(toggles)=='table' and toggles.mod_v83_knife_backstab
-        local active=knifeToggle and knifeToggle.Value==true
-        if knifeToggle==nil then
-            active=rawget(env,'__MOD_V83_KNIFE_BACKSTAB')==true
-        end
+        local active=(knifeToggle and knifeToggle.Value==true)
+            or (knifeToggle==nil and rawget(env,'__MOD_V83_KNIFE_BACKSTAB')==true)
         if not active then return false end
         local mode=rawget(env,'__MOD_ACTIVE_MODE')
         return mode~='god' and mode~='bait'
@@ -498083,22 +498083,29 @@ local function __modV83KnifeBackstabRuntime()
         local character=LocalPlayer.Character
         local root=character and character:FindFirstChild('HumanoidRootPart')
         if not root then return nil end
-        local camera=workspace.CurrentCamera
-        local look=camera and camera.CFrame.LookVector or root.CFrame.LookVector
         local bestPart,bestScore
         local origin=root.Position
+        local facing=root.CFrame.LookVector
+        local horizontalFacing=Vector3.new(facing.X,0,facing.Z)
+        if horizontalFacing.Magnitude>0.01 then horizontalFacing=horizontalFacing.Unit end
         local function consider(model)
             if not model or model==character then return end
             local part=getTargetRoot(model)
             if not part then return end
-            local delta=part.Position-origin
-            local distance=delta.Magnitude
-            if distance<0.1 or distance>Runtime.Range then return end
-            local alignment=delta.Unit:Dot(look)
-            if alignment<0.18 then return end
-            local score=distance*0.15+(1-alignment)*9
+            local offset=part.Position-origin
+            local horizontal=Vector3.new(offset.X,0,offset.Z)
+            local horizontalDistance=horizontal.Magnitude
+            -- Camera pitch is deliberately NOT used: looking down, sideways,
+            -- or jumping should not exclude an otherwise nearby melee target.
+            if horizontalDistance<0.05 or horizontalDistance>Runtime.Range then return end
+            if math.abs(offset.Y)>16 then return end
+            local alignment=(horizontalDistance>0.01 and horizontalFacing.Magnitude>0.01)
+                and horizontal.Unit:Dot(horizontalFacing) or 0
+            local score=horizontalDistance + math.abs(offset.Y)*0.18
+                + (1-alignment)*0.75
             if bestScore and score>=bestScore then return end
-            if not isVisible(character,part,origin+Vector3.new(0,1.5,0)) then return end
+            local aimOrigin=origin+Vector3.new(0,1.3,0)
+            if not isVisible(character,part,aimOrigin) then return end
             bestScore,bestPart=score,part
         end
         for _,player in ipairs(Players:GetPlayers()) do
@@ -498122,7 +498129,12 @@ local function __modV83KnifeBackstabRuntime()
         if not humanoid or humanoid.Health<=0 then return false end
         local character=LocalPlayer.Character
         local root=character and character:FindFirstChild('HumanoidRootPart')
-        return root~=nil and (root.Position-part.Position).Magnitude<=Runtime.Range+2
+        if not root then return false end
+        local difference=root.Position-part.Position
+        -- Match acquisition rules while airborne; do not discard context
+        -- simply because the characters' Y positions differ temporarily.
+        return Vector3.new(difference.X,0,difference.Z).Magnitude<=Runtime.Range+2
+            and math.abs(difference.Y)<=18
     end
     local function targetYaw(part)
         local _,yaw=part.CFrame:ToOrientation()
@@ -498136,7 +498148,7 @@ local function __modV83KnifeBackstabRuntime()
     local function getContextTarget()
         if not enabled() then return nil end
         local target=Runtime.LastTarget
-        if not target or not target.Parent or not target:IsDescendantOf(workspace) then return nil end
+        if not target or not validTarget(target) then return nil end
         if os.clock()-Runtime.LastTargetAt>Runtime.ContextWindow then return nil end
         return target
     end
