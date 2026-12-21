@@ -27,6 +27,17 @@ end
 
 local arguments = table.pack(...)
 local sharedEnv = getgenv and getgenv() or _G
+-- v64: shared guard for manual execution and teleport loader on the same server.
+local __modV64Job=tostring(game.PlaceId)..':'..tostring(game.JobId)
+local __modV64State=rawget(sharedEnv,'__MOD_V64_STARTUP_STATE')
+if type(__modV64State)=='table' and __modV64State.Job==__modV64Job then
+    if __modV64State.Status=='running' or __modV64State.Status=='ready' then
+        warn('[Mod v64] Duplicate startup prevented ('..tostring(__modV64State.Status)..')')
+        return __modV64State.Result
+    end
+end
+__modV64State={Job=__modV64Job,Status='running',Started=os.clock()}
+sharedEnv.__MOD_V64_STARTUP_STATE=__modV64State
 local __modLegacySourceFile = 'ModdedUnnamed/autoload_source.txt'
 if type(isfile)=='function' and type(delfile)=='function' then
     pcall(function() if isfile(__modLegacySourceFile) then delfile(__modLegacySourceFile) end end)
@@ -141,10 +152,12 @@ if not compiled or type(fn)~='function' then
 end
 env.__MOD_AUTOLOAD_RUNNING_JOB=job
 env.__MOD_AUTOLOAD_RESUME=true
-local ok,err=pcall(fn)
-if not ok then
-    warn('[Mod Auto Load] Startup failed: '..tostring(err))
+local ok,result=pcall(fn)
+if not ok or (type(result)=='table' and result.status=='error') then
+    warn('[Mod Auto Load] Startup failed: '..tostring(not ok and result or (result and result.error)))
     env.__MOD_AUTOLOAD_RUNNING_JOB=nil
+    env.__MOD_AUTOLOAD_BOOT_JOB=nil
+else
     env.__MOD_AUTOLOAD_BOOT_JOB=nil
 end
 ]==]
@@ -234,8 +247,12 @@ end
 local previous = rawget(sharedEnv, '繧ｨ繧､繝励繝ｫ繝輔?繝ｫ縺翫縺ｧ縺ｨ縺?縺悶縺ｾ縺')
 
 if type(previous) == 'table' and (previous.status == 'starting' or previous.status == 'entry_returned') then
-    if previous.status == 'starting' and os.clock() - (previous.started or 0) > 45 then
+    -- Do not start a second VM while the previous copy is still initializing.
+    if previous.status == 'starting' and os.clock() - (previous.started or 0) > 180 then
+        warn('[Mod v64] Previous VM startup exceeded 180s; allowing recovery')
     else
+        __modV64State.Status='ready'
+        __modV64State.Result=previous
         return previous
     end
 end
@@ -342,6 +359,7 @@ local function runApplication()
     end, traceback)
 
     if not ok then
+        __modV64State.Status='error'
         control.error = result
         __mue_stop('entry xpcall: ' .. tostring(result))
 
@@ -378,6 +396,8 @@ local function runApplication()
     end
 
     control.status = 'entry_returned'
+    __modV64State.Status='ready'
+    __modV64State.Result=control
     control.elapsed = os.clock() - control.started
 
     local applicationLibrary = rawget(sharedEnv, 'Library')
@@ -389,6 +409,9 @@ local function runApplication()
             end
             __mue_stop('active ScreenGui.Destroying')
             control.status = 'unloaded'
+            if sharedEnv.__MOD_V64_STARTUP_STATE==__modV64State then
+                __modV64State.Status='unloaded'
+            end
 
             if heartbeatConnection then
                 heartbeatConnection:Disconnect()
