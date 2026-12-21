@@ -4646,6 +4646,7 @@ function Native.tab(captures)
             return group
         end
         local function __modV24ESPToggles(group)
+            return group -- v67: Rank/Glow ESP removed
             local e=(getgenv and getgenv()) or _G
             local t=rawget(e,'Toggles')
             if tab.__modV24ESPCreated or (type(t)=='table' and t.mod_v19_rank_esp_enabled) then return group end
@@ -4668,6 +4669,7 @@ function Native.tab(captures)
             return group
         end
         local function __modV19GroupESP(group, groupName)
+            return group -- v67: no Rank/Glow ESP fallback UI
             -- ESP can also be built using groupboxes instead of the nested Options tabbox.
             local tabName=tostring(capture07.Text or ''):lower()
             local boxName=tostring(groupName or ''):lower()
@@ -5006,13 +5008,94 @@ function Native.tab(captures)
             addDropdown(ban,'autoban_first','first ban',weapons,'Riot Shield')
             addDropdown(ban,'autoban_second','second ban',weapons,'Katana')
         end
+        -- v66: restore the *controls* that config already knows. Do not recreate the
+        -- native Auto Loadout toggle or the obsolete v51 automation proxy.
+        local function __modV66Misc()
+            local pageName=tostring(capture07.Text or ''):lower()
+            return pageName=='misc' or pageName=='miscellaneous'
+        end
+        local function __modV66Registry(option)
+            return option and (capture01.Options or {}) or (capture01.Toggles or {})
+        end
+        local function __modV66Value(id,option,default)
+            local ctrl=__modV66Registry(option)[id]
+            if ctrl and ctrl.Value~=nil then return ctrl.Value end
+            return default
+        end
+        local function __modV66Bind(section,id,label,kind,values,default)
+            local option=kind~='toggle'
+            local reg=__modV66Registry(option)
+            local native=reg[id]
+            -- The original control may exist in Config's registry without a visible row.
+            -- In that case use a distinct UI ID, forwarding to the actual control.
+            local proxy=id..'_v66_visible'
+            if reg[proxy] then return end
+            local dest=native and proxy or id
+            local function apply(value)
+                if not native then return end -- the new direct-ID row owns the state
+                if type(native.SetValue)=='function' then
+                    pcall(function() native:SetValue(value) end)
+                end
+            end
+            local opts={Text=label,Default=__modV66Value(id,option,default)}
+            if native then opts.Callback=apply end
+            if kind=='toggle' then
+                section:AddToggle(dest,opts)
+            else
+                opts.Values=values
+                opts.AllowNull=false
+                section:AddDropdown(dest,opts)
+            end
+            if not native then return end
+            local row=reg[dest]
+            if not row then return end
+            -- Sync the visible row when Auto Load Config later applies the native value.
+            -- Keep checks cheap (four controls every 0.5 s); no writes unless changed.
+            task.spawn(function()
+                local last=__modV66Value(id,option,default)
+                while typeof(capture13)=='Instance' and capture13.Parent do
+                    task.wait(0.5)
+                    local now=__modV66Value(id,option,default)
+                    if now~=last then
+                        last=now
+                        if row.Value~=now and type(row.SetValue)=='function' then
+                            pcall(function() row:SetValue(now) end)
+                        end
+                    end
+                end
+            end)
+        end
+        local function __modV66Loadout(group,name)
+            if not __modV66Misc() or not tostring(name or ''):lower():find('loadout',1,true) then return end
+            if group.__modV66Loadout then return end
+            group.__modV66Loadout=true
+            -- Keep the existing 'auto select' / Auto Loadout on-off row intact.
+            __modV66Bind(group,'auto_select_Primary','Primary','dropdown',
+                {'Assault Rifle','Burst Rifle','Shotgun','Sniper','Bow','Crossbow','RPG','Energy Rifle','Minigun','Flamethrower','Paintball Gun','Wildcat','Gunblade'},'Assault Rifle')
+            __modV66Bind(group,'auto_select_Secondary','Secondary','dropdown',
+                {'Handgun','Revolver','Uzi','Shorty','Daggers','Energy Pistols','Exogun','Spray','Slingshot','Scepter','Warper','Glass Cannon'},'Handgun')
+            __modV66Bind(group,'auto_select_Melee','Melee','dropdown',
+                {'Knife','Katana','Fists','Scythe','Spear','Riot Shield','Maul','Chainsaw','Battle Axe','Trowel','Glast Shard'},'Knife')
+            __modV66Bind(group,'auto_select_Utility','Utility','dropdown',
+                {'Grenade','Flashbang','Smoke Grenade','Molotov','Medkit','Grappler','Jump Pad','Satchel','War Horn','Freeze Ray','Elixir','Subspace Tripmine'},'Grenade')
+        end
+        local function __modV66Queue()
+            if not __modV66Misc() or tab.__modV66Queue then return end
+            tab.__modV66Queue=true
+            -- One dedicated section; no duplicate Auto Loadout on/off control.
+            local q=tab:AddGroupbox({Side=2,Name='auto queue'})
+            __modV66Bind(q,'auto_queue_enabled','enabled','toggle',nil,false)
+            __modV66Bind(q,'auto_queue_mode','Game Mode','dropdown',
+                {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
+        end
         function tab:AddLeftGroupbox(value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = value038 }),value038)
             -- v62: native Automation / loadout UI already exists; do not build duplicate controls.
-            __modV56ESPSection()
+            -- v67: Rank ESP / Glow ESP removed
             __modV24EffectsGroup()
             __modV50AutoMapUI()
-            -- Auto Queue / Auto Loadout use the original native Misc controls only.
+            __modV66Loadout(group,value038)
+            __modV66Queue()
             return __modV46ManualRageSelector(__modV19GroupESP(group,value038))
         end
         function tab:AddRightGroupbox(value040)
@@ -5036,9 +5119,11 @@ function Native.tab(captures)
                 end
             end
             -- v62: native Automation / loadout UI already exists; do not build duplicate controls.
-            __modV56ESPSection()
+            -- v67: Rank ESP / Glow ESP removed
             __modV24EffectsGroup()
             __modV50AutoMapUI()
+            __modV66Loadout(group,value040)
+            __modV66Queue()
             return __modV46ManualRageSelector(__modV19GroupESP(group,value040))
         end
         function tab:AddLeftTabbox(value042)
@@ -497192,10 +497277,7 @@ local function __modV19MeleeRange()
     end
 end
 
-local __v21_glow_ok,__v21_glow_err=pcall(__modV21GlowESP)
-if not __v21_glow_ok then warn('[Mod Glow ESP] '..tostring(__v21_glow_err)) end
-local __v19_rank_ok,__v19_rank_err=pcall(__modV19RankESP)
-if not __v19_rank_ok then warn('[Mod Rank ESP] '..tostring(__v19_rank_err)) end
+-- v67: Rank ESP and Glow ESP runtimes removed (no automatic initialization).
 local __v19_melee_ok,__v19_melee_err=pcall(__modV19MeleeRange)
 if not __v19_melee_ok then warn('[Mod Melee Range] '..tostring(__v19_melee_err)) end
 
