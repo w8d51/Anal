@@ -498256,8 +498256,10 @@ local function __modV83KnifeBackstabRuntime()
         RotationSends=0,EncoderHits=0,EncoderReplacements=0,
         IsNativeHook=false,StartTime=os.clock()}
     env[KEY]=Runtime
-    local PRE_ATTACK_WAIT=0.08
-    local ROTATION_INTERVAL=0.03
+    local PRE_ATTACK_WAIT=0.015
+    local ROTATION_INTERVAL=0.035
+    local RunService=game:GetService('RunService')
+    local lastFacingSent=0
     local ATTACK_METHODS={StartShooting=true,StartSecondaryShooting=true,
         StartSecondaryAttack=true,StartAlternateAttack=true,
         StartPrimaryShooting=true,StartPrimaryAttack=true}
@@ -498372,9 +498374,22 @@ local function __modV83KnifeBackstabRuntime()
         return Vector3.new(difference.X,0,difference.Z).Magnitude<=Runtime.Range+2
             and math.abs(difference.Y)<=18
     end
-    local function targetYaw(part)
-        local _,yaw=part.CFrame:ToOrientation()
-        return yaw
+    -- Match the target's *current* horizontal body facing, irrespective of
+    -- our camera rotation. Add pitch compensation only for vertical offsets.
+    local function targetAngles(part)
+        local look=part.CFrame.LookVector
+        local yaw=math.atan2(look.X,look.Z)+math.pi
+        local character=LocalPlayer.Character
+        local root=character and character:FindFirstChild('HumanoidRootPart')
+        local pitch=0
+        if root then
+            local offset=(part.Position+Vector3.new(0,1,0))-(root.Position+Vector3.new(0,1.4,0))
+            local horizontal=Vector3.new(offset.X,0,offset.Z).Magnitude
+            if horizontal>0.1 then
+                pitch=math.clamp(math.atan2(offset.Y,horizontal),-0.6,0.6)
+            end
+        end
+        return Vector2.new(pitch,yaw)
     end
     local function setContext(part)
         Runtime.LastTarget=part
@@ -498394,8 +498409,7 @@ local function __modV83KnifeBackstabRuntime()
         local target=getContextTarget()
         if target then
             Runtime.EncoderReplacements+=1
-            local yaw=targetYaw(target)
-            local ok,encoded=pcall(original,self,Vector2.new(0,yaw))
+            local ok,encoded=pcall(original,self,targetAngles(target))
             if ok and encoded~=nil then return encoded end
         end
         return original(self,vec)
@@ -498434,22 +498448,11 @@ local function __modV83KnifeBackstabRuntime()
     end
     local function sendFacing(part,utility,remote)
         if not enabled() or not validTarget(part) then return end
-        local yaw=targetYaw(part)
-        local ok,encoded=pcall(utility.EncodeCameraRotation,utility,Vector2.new(0,yaw))
+        local ok,encoded=pcall(utility.EncodeCameraRotation,utility,targetAngles(part))
         if not ok or encoded==nil then return end
         Runtime.RotationSends+=1
+        lastFacingSent=os.clock()
         pcall(function() remote:FireServer(encoded) end)
-    end
-    local function startRotationLoop(part,utility,remote,token,duration)
-        task.spawn(function()
-            local deadline=os.clock()+duration
-            while enabled() and Runtime.Token==token and os.clock()<deadline do
-                if not validTarget(part) then break end
-                sendFacing(part,utility,remote)
-                task.wait(ROTATION_INTERVAL)
-            end
-            if Runtime.Token==token then Runtime.Target=nil end
-        end)
     end
     local function beginKnifeAttack(utility,remote)
         if not enabled() then return false end
@@ -498460,13 +498463,11 @@ local function __modV83KnifeBackstabRuntime()
         setContext(target)
         -- All corrections are rotation-only; do not teleport or alter CFrame.
         sendFacing(target,utility,remote)
-        sendFacing(target,utility,remote)
-        sendFacing(target,utility,remote)
         task.spawn(function()
             task.wait(PRE_ATTACK_WAIT)
             if enabled() and Runtime.Token==token and validTarget(target) then
                 sendFacing(target,utility,remote)
-                startRotationLoop(target,utility,remote,token,0.65)
+                -- PreRender handles further updates; avoid competing send loops.
             end
         end)
         return true
@@ -498504,6 +498505,7 @@ local function __modV83KnifeBackstabRuntime()
         end
     end
     local toolConnection=nil
+    local renderConnection=nil
     local equippedTool=nil
     local characterConnections={}
     local function isKnifeTool(tool)
@@ -498526,6 +498528,7 @@ local function __modV83KnifeBackstabRuntime()
         Runtime.Target=nil
         Runtime.LastTarget=nil
         if toolConnection then toolConnection:Disconnect();toolConnection=nil end
+        if renderConnection then renderConnection:Disconnect();renderConnection=nil end
         for _,connection in ipairs(characterConnections) do
             pcall(function() connection:Disconnect() end)
         end
@@ -498575,6 +498578,18 @@ local function __modV83KnifeBackstabRuntime()
         end
         hookAttack(melee)
         if knife~=melee then hookAttack(knife) end
+        -- During an actual knife swing, keep the spoofed facing aligned with
+        -- the *moving* victim on the render heartbeat. Camera yaw is never used.
+        -- Throttle remote updates to avoid one packet per rendered frame.
+        if not renderConnection then
+            renderConnection=RunService.PreRender:Connect(function()
+                if not enabled() then return end
+                local target=getContextTarget()
+                if not target then return end
+                if os.clock()-lastFacingSent<ROTATION_INTERVAL then return end
+                sendFacing(target,utility,remote)
+            end)
+        end
         -- Some weapon variants route attacks via Tool.Activated rather than
         -- StartShooting. This fallback only runs for actual knife/dagger tools.
         local character=LocalPlayer.Character
@@ -501127,70 +501142,102 @@ do
     end
 end
 
--- v113: Anti Aim Visualize. Local-only Motor6D pose, never rewrites the
--- HumanoidRootPart CFrame or camera. The native anti-aim remains authoritative.
+-- v115: Local visual replication of Anti Aim. C0 is deliberately used here:
+-- Transform can be overwritten by the Animator every frame.
 do
     local env=(getgenv and getgenv()) or _G
-    local player=game:GetService('Players').LocalPlayer
+    local players=game:GetService('Players')
     local runService=game:GetService('RunService')
+    local player=players.LocalPlayer
     local alive=true
     local requested=false
-    local lastRoot=nil
-    local lastNeck=nil
-    local spinStart=os.clock()
-    local function registry(id,option)
-        local items=rawget(env,option and 'Options' or 'Toggles')
-        return type(items)=='table' and items[id] or nil
+    local baseline={}
+    local currentCharacter=nil
+    local startTime=os.clock()
+    local function getItem(id,options)
+        local collection=rawget(env,options and 'Options' or 'Toggles')
+        return type(collection)=='table' and rawget(collection,id) or nil
     end
-    local function value(id,option,fallback)
-        local item=registry(id,option)
-        return item and item.Value~=nil and item.Value or fallback
+    local function getValue(id,options,default)
+        local item=getItem(id,options)
+        if type(item)=='table' and item.Value~=nil then return item.Value end
+        return default
     end
-    local function restore()
-        if lastRoot and lastRoot.Parent then pcall(function() lastRoot.Transform=CFrame.new() end) end
-        if lastNeck and lastNeck.Parent then pcall(function() lastNeck.Transform=CFrame.new() end) end
-        lastRoot,lastNeck=nil,nil
+    local function reset()
+        for joint,original in pairs(baseline) do
+            if joint.Parent then pcall(function() joint.C0=original end) end
+        end
+        table.clear(baseline)
+        currentCharacter=nil
+    end
+    local function locate(character)
+        local torso=character:FindFirstChild('Torso')
+        local upper=character:FindFirstChild('UpperTorso')
+        local lower=character:FindFirstChild('LowerTorso')
+        local root=character:FindFirstChild('HumanoidRootPart')
+        local function motor(part,name)
+            local joint=part and part:FindFirstChild(name)
+            return joint and joint:IsA('Motor6D') and joint or nil
+        end
+        local rootJoint=motor(root,'RootJoint') or motor(lower,'Root')
+        local waist=motor(upper,'Waist')
+        local neck=motor(upper,'Neck') or motor(torso,'Neck')
+        return rootJoint,waist,neck
+    end
+    local function angle(mode,custom,axis,now)
+        mode=tostring(mode or ''):lower()
+        if mode:find('custom',1,true) then return tonumber(custom) or 0 end
+        if mode:find('spin',1,true) then return (now-startTime)*180%360 end
+        if mode:find('jitter',1,true) or mode:find('random',1,true) then
+            return math.floor(now*8)%2==0 and 90 or -90
+        end
+        if mode:find('left',1,true) then return -90 end
+        if mode:find('right',1,true) then return 90 end
+        if mode:find('back',1,true) or mode:find('180',1,true) then return 180 end
+        if mode:find('up',1,true) then return -80 end
+        if mode:find('down',1,true) then return 80 end
+        return 0
+    end
+    local function rotate(joint,offset)
+        if not joint then return end
+        if not baseline[joint] then baseline[joint]=joint.C0 end
+        joint.C0=baseline[joint]*offset
     end
     env.__MOD_V113_ANTI_VISUALIZE_SET=function(on)
         requested=on==true
-        if not requested then restore() end
+        if not requested then reset() end
     end
     local function update()
-        local visual=registry('anti_aim_visualize',false)
-        local on=(visual and visual.Value==true) or (not visual and requested)
-        if not on or value('anti_aim_enabled',false,false)~=true then restore();return end
+        local toggle=getItem('anti_aim_visualize',false)
+        local enabled=(toggle and toggle.Value==true) or (not toggle and requested)
+        if not enabled or getValue('anti_aim_enabled',false,false)~=true then
+            if next(baseline) then reset() end
+            return
+        end
         local character=player and player.Character
         local humanoid=character and character:FindFirstChildOfClass('Humanoid')
-        local hrp=character and character:FindFirstChild('HumanoidRootPart')
-        if not (humanoid and humanoid.Health>0 and hrp) then restore();return end
-        local root=hrp:FindFirstChild('RootJoint') or (character:FindFirstChild('LowerTorso') and character.LowerTorso:FindFirstChild('Root'))
-        local head=character:FindFirstChild('Head')
-        local neck=head and (head:FindFirstChild('Neck') or (character:FindFirstChild('UpperTorso') and character.UpperTorso:FindFirstChild('Neck')) or (character:FindFirstChild('Torso') and character.Torso:FindFirstChild('Neck')))
-        if root and not root:IsA('Motor6D') then root=nil end
-        if neck and not neck:IsA('Motor6D') then neck=nil end
-        if lastRoot~=root or lastNeck~=neck then restore();lastRoot=root;lastNeck=neck end
-        local yawMode=tostring(value('anti_aim_yaw',true,'backwards')):lower()
-        local pitchMode=tostring(value('anti_aim_pitch',true,'none')):lower()
-        local yaw=0
-        if yawMode:find('spin',1,true) then yaw=((os.clock()-spinStart)*180)%360
-        elseif yawMode:find('jitter',1,true) then yaw=(math.floor(os.clock()*6)%2==0) and 90 or -90
-        elseif yawMode:find('custom',1,true) then yaw=tonumber(value('anti_aim_custom_yaw',true,0)) or 0
-        elseif yawMode:find('back',1,true) or yawMode:find('180',1,true) then yaw=180
-        elseif yawMode:find('left',1,true) then yaw=-90
-        elseif yawMode:find('right',1,true) then yaw=90 end
-        local pitch=0
-        if pitchMode:find('custom',1,true) then pitch=tonumber(value('anti_aim_custom_pitch',true,0)) or 0
-        elseif pitchMode:find('up',1,true) then pitch=-80
-        elseif pitchMode:find('down',1,true) then pitch=80 end
-        if root then root.Transform=CFrame.Angles(0,math.rad(yaw),0) end
-        if neck then neck.Transform=CFrame.Angles(math.rad(pitch),0,0) end
+        if not (character and humanoid and humanoid.Health>0) then
+            if next(baseline) then reset() end
+            return
+        end
+        if currentCharacter~=character then reset();currentCharacter=character end
+        local root,waist,neck=locate(character)
+        local yawMode=getValue('anti_aim_yaw',true,'backwards')
+        local pitchMode=getValue('anti_aim_pitch',true,'none')
+        local now=os.clock()
+        local yaw=math.rad(angle(yawMode,getValue('anti_aim_custom_yaw',true,0),'yaw',now))
+        local pitch=math.rad(math.clamp(angle(pitchMode,getValue('anti_aim_custom_pitch',true,0),'pitch',now),-85,85))
+        -- Local body pose only: do not rotate HumanoidRootPart, camera, or movement vector.
+        if root then rotate(root,CFrame.Angles(0,yaw,0)) end
+        if waist then rotate(waist,CFrame.Angles(pitch*.35,yaw*.25,0)) end
+        if neck then rotate(neck,CFrame.Angles(pitch*.65,0,0)) end
     end
-    -- Apply after Animator writes Transform; simulation remains unchanged.
-    local connection=runService.PreSimulation:Connect(function()
+    -- Changes to C0 persist through Animator's normal Transform updates.
+    local connection=runService.RenderStepped:Connect(function()
         if not alive then return end
         local ok,err=pcall(update)
-        if not ok and not env.__MOD_V113_ANTI_VIS_WARNED then
-            env.__MOD_V113_ANTI_VIS_WARNED=true
+        if not ok and not env.__MOD_V115_ANTI_VIS_WARNED then
+            env.__MOD_V115_ANTI_VIS_WARNED=true
             warn('[Anti Aim Visualize] '..tostring(err))
         end
     end)
@@ -501199,7 +501246,7 @@ do
         library.ScreenGui.Destroying:Connect(function()
             alive=false
             connection:Disconnect()
-            restore()
+            reset()
             env.__MOD_V113_ANTI_VISUALIZE_SET=nil
         end)
     end
