@@ -4131,11 +4131,23 @@ function Native.tabBox(captures)
             local value022 = capture00:CreateLabel({
                 Size = UDim2.new(1, 0, 1, 0),
                 TextSize = 14,
-                Text = value015,
+                Text = type(value015)=='string' and value015:lower()=='name spoofer' and 'spoofer' or value015,
                 TextXAlignment = Enum.TextXAlignment.Center,
                 ZIndex = 7,
                 Parent = value018,
             })
+            -- v82: Ragebot | Counter | Priority, independently of creation order.
+            do
+                local rank={ragebot=1,counter=2,priority=3}
+                local key=type(value015)=='string' and value015:lower() or ''
+                if rank[key] then
+                    value018.LayoutOrder=rank[key]
+                    local headerLayout=capture02:FindFirstChildOfClass('UIListLayout')
+                    if headerLayout then
+                        headerLayout.SortOrder=Enum.SortOrder.LayoutOrder
+                    end
+                end
+            end
             local value023 = capture00:Create(capture01[3][capture01[2] ], {
                 BackgroundColor3 = capture00.BackgroundColor,
                 BorderSizePixel = 0,
@@ -4232,6 +4244,31 @@ function Native.tabBox(captures)
             panel.Container = value024
             tabContainer.Tabs[value015] = panel
             setmetatable(panel, capture05)
+            -- v86: extend the existing Skybox dropdown without replacing its saved ID.
+            do
+                local baseDropdown=panel.AddDropdown
+                if type(baseDropdown)=='function' then
+                    panel.AddDropdown=function(self,id,opts)
+                        if id=='skybox_value' and type(opts)=='table' then
+                            opts.Values=type(opts.Values)=='table' and opts.Values or {}
+                            local found=false
+                            for _,v in ipairs(opts.Values) do
+                                if v=='LightingController' then found=true;break end
+                            end
+                            if not found then table.insert(opts.Values,'LightingController') end
+                            local oldCallback=opts.Callback
+                            opts.Callback=function(v)
+                                if type(oldCallback)=='function' then pcall(oldCallback,v) end
+                                local e=(getgenv and getgenv()) or _G
+                                if type(e.__MOD_V86_SKY_SET)=='function' then
+                                    e.__MOD_V86_SKY_SET(v)
+                                end
+                            end
+                        end
+                        return baseDropdown(self,id,opts)
+                    end
+                end
+            end
             -- Fire Rate lives in the exploits panel, not in ragebot.
             -- Inject on the actual slider creation regardless of tab name.
             do
@@ -4549,43 +4586,170 @@ function Native.tabBox(captures)
                     local fn=rawget((getgenv and getgenv()) or _G,name)
                     if type(fn)=='function' then pcall(fn,...) end
                 end
+                -- v81: Show only the controls belonging to the selected Counter type.
+                -- Keep every slider registered so saved configs still restore hidden modes.
+                local counterSliders={}
+                local modeGroups={
+                    ['UE Counter']='ue',
+                    ['ue counter v67']='v67',
+                    ['Kicia Counter']='kicia',
+                    ['Solix Counter']='solix',
+                }
+                local selectedCounter='UE Counter'
+                local function updateCounterVisibility()
+                    local active=modeGroups[selectedCounter] or 'ue'
+                    local optionRegistry=capture00.Options
+                        or rawget((getgenv and getgenv()) or _G,'Options') or {}
+                    for id,group in pairs(counterSliders) do
+                        local option=optionRegistry[id]
+                        local holder=option and (option.HolderFrame or option.Container)
+                        if typeof(holder)=='Instance' and holder:IsA('GuiObject') then
+                            holder.Visible=(group==active)
+                        end
+                    end
+                    if type(counter.Resize)=='function' then pcall(counter.Resize,counter) end
+                end
+                -- v82: Enable first, Counter Type immediately below it.
+                -- The native keypicker supports Always/Toggle/Hold, but the mobile
+                -- context menu is not accessible; provide an explicit mode dropdown.
+                local counterOn=false
+                local keyMode='Toggle'
+                local picker=nil
+                local enabled=nil
+                local lastApplied=nil
+                local function syncCounterRuntime()
+                    if not enabled then return end
+                    local mode=(picker and picker.Mode) or keyMode
+                    local shouldRun=enabled.Value==true
+                    if mode=='Hold' then
+                        if picker and type(picker.GetState)=='function' then
+                            local ok,held=pcall(picker.GetState,picker)
+                            shouldRun=shouldRun and ok and held==true
+                        else
+                            shouldRun=false
+                        end
+                    end
+                    if lastApplied~=shouldRun then
+                        lastApplied=shouldRun
+                        invoke('__MOD_COUNTER_V78_SET',shouldRun)
+                    end
+                end
+                enabled=counter:AddToggle('mod_v78_counter_enabled',{
+                    Text='Counter',Default=false,
+                    Callback=function(v)
+                        counterOn=v==true
+                        if not enabled then
+                            invoke('__MOD_COUNTER_V78_SET',counterOn)
+                        else
+                            syncCounterRuntime()
+                        end
+                    end,
+                })
                 counter:AddDropdown('mod_v78_counter_mode',{
                     Text='Counter Type',Values={'UE Counter','ue counter v67','Kicia Counter','Solix Counter'},
                     Default='UE Counter',AllowNull=false,
                     Callback=function(v)
-                        invoke('__MOD_COUNTER_V78_MODE',type(v)=='table' and v[1] or v)
+                        selectedCounter=type(v)=='table' and v[1] or v
+                        invoke('__MOD_COUNTER_V78_MODE',selectedCounter)
+                        task.defer(updateCounterVisibility)
                     end,
                 })
-                local enabled=counter:AddToggle('mod_v78_counter_enabled',{
-                    Text='Counter',Default=false,
-                    Callback=function(v) invoke('__MOD_COUNTER_V78_SET',v) end,
+                counter:AddToggle('mod_v85_counter_visual',{
+                    Text='Desync Counter',Default=false,
+                    Callback=function(v) invoke('__MOD_COUNTER_V85_VISUAL',v) end,
+                })
+                counter:AddToggle('mod_v85_counter_aimlock',{
+                    Text='Counter Aim Lock',Default=false,
+                    Callback=function(v) invoke('__MOD_COUNTER_V85_AIMLOCK',v) end,
                 })
                 if enabled and type(enabled.AddKeyPicker)=='function' then
-                    enabled:AddKeyPicker('mod_v78_counter_keybind',{
-                        Default='None',Mode='Toggle',SyncToggleState=true,Text='Counter keybind',
+                    picker=enabled:AddKeyPicker('mod_v78_counter_keybind',{
+                        Default='None',Mode='Toggle',Modes={'Always','Toggle','Hold'},
+                        SyncToggleState=true,Text='Counter keybind',
                     })
                 end
-                local function slider(id,title,field,default,minimum,maximum,rounding)
+                counter:AddDropdown('mod_v82_counter_key_mode',{
+                    Text='Keybind Mode',Values={'Always','Toggle','Hold'},
+                    Default='Toggle',AllowNull=false,
+                    Callback=function(v)
+                        keyMode=type(v)=='table' and v[1] or v
+                        if keyMode~='Always' and keyMode~='Toggle' and keyMode~='Hold' then
+                            keyMode='Toggle'
+                        end
+                        if picker then
+                            picker.Mode=keyMode
+                            picker.SyncToggleState=(keyMode=='Toggle')
+                            if type(picker.Update)=='function' then pcall(picker.Update,picker) end
+                        end
+                        lastApplied=nil
+                        syncCounterRuntime()
+                    end,
+                })
+                -- Hold runs only while the bound key is pressed. Always does not
+                -- require a key; the Counter checkbox remains the master switch.
+                local counterConnection=nil
+                local run=game:GetService('RunService')
+                counterConnection=run.Heartbeat:Connect(function()
+                    if not counter.Container or not counter.Container.Parent then
+                        if counterConnection then counterConnection:Disconnect() end
+                        counterConnection=nil
+                        return
+                    end
+                    if enabled and picker and picker.Mode=='Hold' then
+                        syncCounterRuntime()
+                    end
+                end)
+                if capture00 and type(capture00.GiveSignal)=='function' then
+                    capture00:GiveSignal(counterConnection)
+                end
+                local function slider(id,title,field,default,minimum,maximum,rounding,group)
+                    counterSliders[id]=group
                     counter:AddSlider(id,{Text=title,Default=default,Min=minimum,Max=maximum,
                         Rounding=rounding or 0,Callback=function(v) invoke('__MOD_COUNTER_V78_PARAM',field,v) end})
                 end
-                slider('mod_v78_ctr_v67_cooldown','V67 TP Cooldown','V67Cooldown',.2,0,1,2)
-                slider('mod_v78_ctr_v67_distance','V67 Y Distance','V67Distance',500,100,1000,0)
-                slider('mod_v78_ctr_cycle','Cycle (ms)','CycleMs',50,5,400,0)
-                slider('mod_v78_ctr_fly_window','Fly Window (ms)','FlyMs',25,1,200,0)
-                slider('mod_v78_ctr_boost','Fly Boost','Boost',100000,0,200000,0)
-                slider('mod_v78_ctr_boost_interval','Boost Interval (ms)','BoostMs',600,50,3000,0)
-                slider('mod_v78_ctr_fly_speed','Fly Speed','FlySpeed',15000,100,30000,0)
-                slider('mod_v78_ctr_zig','Zigzag Amount','ZigAmp',400,0,1500,0)
-                slider('mod_v78_ctr_frequency','Zigzag Frequency','ZigFreq',8,0,40,1)
-                slider('mod_v78_ctr_depth','Underground Depth','Depth',6,1,15,1)
-                slider('mod_v78_ctr_radius','Solix Radius','Radius',30,5,150,0)
-                slider('mod_v78_ctr_void_speed','UE Void Speed','VoidSpeed',3000,100,12000,0)
-                slider('mod_v78_ctr_stay','UE Target Stay (s)','Stay',.35,.01,2,2)
-                slider('mod_v78_ctr_gap','UE Target Gap (s)','Gap',.5,.01,3,2)
-                slider('mod_v78_ctr_lead','UE Target Lead','Lead',6,0,30,1)
-                slider('mod_v78_ctr_arm','UE Arm Delay (s)','LegitDelay',3,0,10,1)
-                slider('mod_v78_ctr_range','UE Target Range','TargetRange',5000,100,50000,0)
+                slider('mod_v78_ctr_v67_cooldown','V67 TP Cooldown','V67Cooldown',.2,0,1,2,'v67')
+                slider('mod_v78_ctr_v67_distance','V67 Y Distance','V67Distance',500,100,1000,0,'v67')
+                slider('mod_v78_ctr_cycle','Cycle (ms)','CycleMs',50,5,400,0,'kicia')
+                slider('mod_v78_ctr_fly_window','Fly Window (ms)','FlyMs',25,1,200,0,'kicia')
+                slider('mod_v78_ctr_boost','Fly Boost','Boost',100000,0,200000,0,'kicia')
+                slider('mod_v78_ctr_boost_interval','Boost Interval (ms)','BoostMs',600,50,3000,0,'kicia')
+                slider('mod_v78_ctr_fly_speed','Fly Speed','FlySpeed',15000,100,30000,0,'kicia')
+                slider('mod_v78_ctr_zig','Zigzag Amount','ZigAmp',400,0,1500,0,'kicia')
+                slider('mod_v78_ctr_frequency','Zigzag Frequency','ZigFreq',8,0,40,1,'kicia')
+                slider('mod_v78_ctr_depth','Underground Depth','Depth',6,1,15,1,'kicia')
+                -- Ookii Solix has its own full Kicia/Solix timing and fly parameters.
+                slider('mod_v85_solix_cycle','Solix Cycle (ms)','CycleMs',50,5,400,0,'solix')
+                slider('mod_v85_solix_flywindow','Solix Fly Window (ms)','FlyMs',25,1,200,0,'solix')
+                slider('mod_v85_solix_boost','Solix Fly Boost','Boost',100000,0,200000,0,'solix')
+                slider('mod_v85_solix_boostms','Solix Boost Interval (ms)','BoostMs',600,50,3000,0,'solix')
+                slider('mod_v85_solix_flyspeed','Solix Fly Speed','FlySpeed',15000,100,30000,0,'solix')
+                slider('mod_v85_solix_zig','Solix Zigzag Amount','ZigAmp',400,0,1500,0,'solix')
+                slider('mod_v85_solix_zigfreq','Solix Zigzag Frequency','ZigFreq',8,0,40,1,'solix')
+                slider('mod_v85_solix_depth','Solix Underground Depth','Depth',6,1,15,1,'solix')
+                slider('mod_v78_ctr_radius','Solix Radius','Radius',30,5,150,0,'solix')
+                slider('mod_v78_ctr_void_speed','UE Void Speed','VoidSpeed',3000,100,12000,0,'ue')
+                slider('mod_v78_ctr_stay','UE Target Stay (s)','Stay',.35,.01,2,2,'ue')
+                slider('mod_v78_ctr_gap','UE Target Gap (s)','Gap',.5,.01,3,2,'ue')
+                slider('mod_v78_ctr_lead','UE Target Lead','Lead',6,0,30,1,'ue')
+                slider('mod_v78_ctr_arm','UE Arm Delay (s)','LegitDelay',3,0,10,1,'ue')
+                slider('mod_v78_ctr_range','UE Target Range','TargetRange',5000,100,50000,0,'ue')
+                task.defer(updateCounterVisibility)
+            end
+            -- v86: Avatar is independent of Name Spoofer and does not change streaks.
+            if type(value015)=='string' and value015:lower()=='name spoofer' then
+                local function update(kind,v)
+                    local e=(getgenv and getgenv()) or _G
+                    local fn=rawget(e,'__MOD_V86_AVATAR_SET')
+                    if type(fn)=='function' then pcall(fn,kind,v) end
+                end
+                panel:AddToggle('mod_v86_avatar_enabled',{
+                    Text='Avatar Spoofer',Default=false,
+                    Callback=function(v) update('enabled',v==true) end,
+                })
+                panel:AddInput('mod_v86_avatar_id',{
+                    Text='Avatar',Default='',Placeholder='id...',Numeric=false,Finished=true,
+                    Callback=function(v) update('id',v) end,
+                })
             end
             return panel
         end
@@ -5202,17 +5366,85 @@ function Native.tab(captures)
             __modV66Bind(q,'auto_queue_mode','Game Mode','dropdown',
                 {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
         end
+        -- v83: separate Knife Backstab directly after the native Always Backstab row.
+        -- Existing native toggle remains untouched and keeps its own Config ID.
+        local function __modV83KnifeRow(group)
+            if not group or group.__modV83KnifeWrapped then return group end
+            local native=group.AddToggle
+            if type(native)~='function' then return group end
+            group.__modV83KnifeWrapped=true
+            group.AddToggle=function(self,id,settings)
+                local result=native(self,id,settings)
+                if id=='exploits_always_backstab' and not self.__modV83KnifeAdded then
+                    self.__modV83KnifeAdded=true
+                    native(self,'mod_v83_knife_backstab',{
+                        Text='Knife Backstab',Default=false,
+                        Callback=function(v)
+                            local env=(type(getgenv)=='function' and getgenv()) or _G
+                            env.__MOD_V83_KNIFE_BACKSTAB=(v==true)
+                        end
+                    })
+                end
+                return result
+            end
+            return group
+        end
+        local function __modV86SkyboxGroup(group)
+            if group.__v86SkyWrapped then return group end
+            group.__v86SkyWrapped=true
+            local base=group.AddDropdown
+            if type(base)=='function' then
+                group.AddDropdown=function(self,id,settings)
+                    if id=='skybox_value' and type(settings)=='table' then
+                        settings.Values=type(settings.Values)=='table' and settings.Values or {}
+                        local present=false
+                        for _,v in ipairs(settings.Values) do if v=='LightingController' then present=true;break end end
+                        if not present then table.insert(settings.Values,'LightingController') end
+                        local prior=settings.Callback
+                        settings.Callback=function(v)
+                            if type(prior)=='function' then pcall(prior,v) end
+                            local env=(getgenv and getgenv()) or _G
+                            local fn=rawget(env,'__MOD_V86_SKY_SET')
+                            if type(fn)=='function' then pcall(fn,v) end
+                        end
+                    end
+                    return base(self,id,settings)
+                end
+            end
+            return group
+        end
+        local function __modV86AvatarGroup(group,title)
+            if type(title)~='string' or title:lower()~='name spoofer' then return group end
+            if group.__v86AvatarAdded then return group end
+            group.__v86AvatarAdded=true
+            local function update(key,v)
+                local e=(getgenv and getgenv()) or _G
+                local fn=rawget(e,'__MOD_V86_AVATAR_SET')
+                if type(fn)=='function' then pcall(fn,key,v) end
+            end
+            group:AddToggle('mod_v86_avatar_enabled',{
+                Text='Avatar Spoofer',Default=false,
+                Callback=function(v) update('enabled',v==true) end,
+            })
+            group:AddInput('mod_v86_avatar_id',{
+                Text='Avatar',Default='',Placeholder='id...',Numeric=false,Finished=true,
+                Callback=function(v) update('id',v) end,
+            })
+            return group
+        end
         function tab:AddLeftGroupbox(value038)
-            local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = value038 }),value038)
+            local shownName=type(value038)=='string' and value038:lower()=='name spoofer' and 'spoofer' or value038
+            local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = shownName }),value038)
             -- v62: native Automation / loadout UI already exists; do not build duplicate controls.
             -- v67: Rank ESP / Glow ESP removed
             __modV24EffectsGroup()
             __modV66Loadout(group,value038)
             __modV66Queue()
-            return __modV46ManualRageSelector(__modV19GroupESP(group,value038))
+            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV83KnifeRow(__modV46ManualRageSelector(__modV19GroupESP(group,value038))),value038))
         end
         function tab:AddRightGroupbox(value040)
-            local group = __modV18InfoSpoofer(self:AddGroupbox({ Side = 2, Name = value040 }),value040)
+            local shownName=type(value040)=='string' and value040:lower()=='name spoofer' and 'spoofer' or value040
+            local group = __modV18InfoSpoofer(self:AddGroupbox({ Side = 2, Name = shownName }),value040)
             if type(value040) == 'string' and value040:lower() == 'character' then
                 local originalAddToggle = group.AddToggle
                 if type(originalAddToggle) == 'function' then
@@ -5227,6 +5459,23 @@ function Native.tab(captures)
                                 end,
                             })
                         end
+                        -- v84: normal Fly consumes the mobile thumbstick (mobile fly remains independent).
+                        if id == 'movement_fly' and type(settings)=='table' then
+                            local originalCallback=settings.Callback
+                            local patched={}
+                            for k,v in pairs(settings) do patched[k]=v end
+                            patched.Callback=function(value)
+                                local input=game:GetService('UserInputService')
+                                if input.TouchEnabled and not input.KeyboardEnabled then
+                                    local scope=(getgenv and getgenv()) or _G
+                                    local setter=rawget(scope,'__MOD_V84_TOUCH_NORMAL_FLY_SET')
+                                    if type(setter)=='function' then setter(value==true) end
+                                    return
+                                end
+                                if type(originalCallback)=='function' then return originalCallback(value) end
+                            end
+                            settings=patched
+                        end
                         return originalAddToggle(self, id, settings)
                     end
                 end
@@ -5236,7 +5485,7 @@ function Native.tab(captures)
             __modV24EffectsGroup()
             __modV66Loadout(group,value040)
             __modV66Queue()
-            return __modV46ManualRageSelector(__modV19GroupESP(group,value040))
+            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV83KnifeRow(__modV46ManualRageSelector(__modV19GroupESP(group,value040))),value040))
         end
         function tab:AddLeftTabbox(value042)
             local box=tab:AddTabbox({ Name = value042, Side = 1 })
@@ -494963,118 +495212,214 @@ function Backend.loadProgramData()
     return data
 end
 
+-- God Mode v90: controller sourced from Anal_Kill_Triggerbot_Body_Fixed(4).txt.
+-- The existing native yurei_god_mode toggle and keypicker are not recreated.
 local function startGodModeController()
-    local env = getgenv and getgenv() or _G
-    local rs = game:GetService('RunService')
-    local player = game:GetService('Players').LocalPlayer
-    local active, root, original, voidPosition = false, nil, nil, nil
-    local heartbeat, renderName = nil, 'YureiGodNativeRender'
-    local rng = Random.new()
-    -- Snapshot conflicting toggles before God Mode starts.
-    local conflictingIds = {
-        'movement_fly',
-        'anti_aim_enabled',
-        'anti_aim_floor_hide', -- Underground / floor-hide option
-    }
-    local savedStates = nil
-
-    local function getToggle(id)
-        local toggles = rawget(env, 'Toggles')
-        return type(toggles) == 'table' and toggles[id] or nil
+    local env=(getgenv and getgenv()) or _G
+    local Library={Unloaded=false}
+    local state={RuntimeCleanups={},MovementSwitching=false}
+    local __ookiiTamatamaState=state
+    state.IsCurrent=function()
+        return not Library.Unloaded and env.__MOD_GOD_CONTROLLER_STOPPED~=true
     end
-    local function disableConflicts()
-        savedStates = {}
-        for _, id in ipairs(conflictingIds) do
-            local toggle = getToggle(id)
-            if toggle and type(toggle.SetValue) == 'function' then
-                savedStates[id] = toggle.Value == true
-                if toggle.Value == true then
-                    pcall(function() toggle:SetValue(false) end)
-                end
-            end
-        end
+    state.ClaimMovement=function(_) end
+    state.MovementAllowed=function(id)
+        return id=='GodMode' and rawget(env,'__MOD_ACTIVE_MODE')=='god'
     end
-    local function restoreConflicts()
-        if not savedStates then return end
-        local states = savedStates
-        savedStates = nil
-        for _, id in ipairs(conflictingIds) do
-            local prior = states[id]
-            local toggle = getToggle(id)
-            if prior ~= nil and toggle and type(toggle.SetValue) == 'function' then
-                pcall(function() toggle:SetValue(prior) end)
-            end
-        end
-    end
-    -- Restore only if the root is still at our own Void position.
-    -- Never overwrite a position written by Fly or another controller.
-    local function restore()
-        if root and original and voidPosition and root.Parent then
-            pcall(function()
-                if (root.Position - voidPosition).Magnitude < 10000 then
-                    root.CFrame = original
-                end
-            end)
-        end
-        original, voidPosition = nil, nil
-    end
-    local function stop()
-        active = false
-        if heartbeat then heartbeat:Disconnect(); heartbeat = nil end
-        pcall(function() rs:UnbindFromRenderStep(renderName) end)
-        restore()
-        root = nil
-    end
-    env.__YUREI_GOD_SET = function(value)
-        stop()
-        if value ~= true then
-            restoreConflicts()
-            return
-        end
-        -- Turn off conflicting character controllers without touching
-        -- the proven Heartbeat / RenderStep Void timing.
-        disableConflicts()
-        active = true
-        -- Restore immediately before the normal camera pass, not at the
-        -- beginning of rendering where other character controllers may run.
-        rs:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value - 2, restore)
-        heartbeat = rs.Heartbeat:Connect(function()
-            if not active then return end
-            local character = player.Character
-            local current = character and character:FindFirstChild('HumanoidRootPart')
-            if not current then restore(); root = nil; return end
-            if current ~= root then restore(); root = current end
-            -- Do not suppress God Mode based on Fly toggle state.
-            -- If another controller already moved the root, never use a
-            -- remote Void position as the new starting point.
-            if original ~= nil then restore() end
-            -- A previous Void position that survived restoration must never
-            -- become the next base position. Skip this frame instead.
-            if voidPosition ~= nil then return end
-            local cf = root.CFrame
-            original = cf
-            local angle = rng:NextNumber(0, math.pi * 2)
-            local dist = rng:NextNumber(100000000, 150000000)
-            local pos = cf.Position + Vector3.new(math.cos(angle) * dist, 0, math.sin(angle) * dist)
-            local axis = rng:NextInteger(1, 3)
-            if axis == 1 then pos = Vector3.new(1073741824, pos.Y, pos.Z)
-            elseif axis == 2 then pos = Vector3.new(pos.X, 1073741824, pos.Z)
-            else pos = Vector3.new(pos.X, pos.Y, 1073741824) end
-            voidPosition = pos
-            pcall(function() root.CFrame = cf - cf.Position + pos end)
-        end)
-    end
-    local lib = rawget(env, 'Library')
-    if type(lib) == 'table' and typeof(lib.ScreenGui) == 'Instance' then
-        lib.ScreenGui.Destroying:Connect(function()
-            stop()
-            restoreConflicts()
-            env.__YUREI_GOD_SET = nil
-        end)
-    end
+    -- The reference RealPosition hooks are optional; omitting the marker
+    -- does not affect the actual God Mode position transitions.
+do
+local GM_Run=game:GetService('RunService')
+local GM_Players=game:GetService('Players')
+local GM_Local=GM_Players.LocalPlayer
+local GM_Rng=Random.new()
+__ookiiTamatamaState.GodMode={
+Enabled=false,
+Distance=555555555555555,
+TravelAxis=GM_Rng:NextInteger(1,3),
+TravelSign=1,
+Root=nil,
+Humanoid=nil,
+Character=nil,
+SavedCFrame=nil,
+SavedLinearVelocity=nil,
+SavedAngularVelocity=nil,
+ServerCFrame=nil,
+Generation=0,
+RenderBound=false,
+RenderConnection=nil,
+PostConnection=nil,
+PreConnection=nil,
+HeartbeatConnection=nil,
+CharacterConnection=nil,
+RenderName='OokiiTamatama_GodMode_Render',
+}
+function __ookiiTamatamaState.GodMode.Restore()
+local gm=__ookiiTamatamaState.GodMode
+local saved=gm.SavedCFrame
+if not saved then return end
+local linear=gm.SavedLinearVelocity
+local angular=gm.SavedAngularVelocity
+gm.SavedCFrame=nil
+gm.SavedLinearVelocity=nil
+gm.SavedAngularVelocity=nil
+if gm.Root and gm.Root.Parent and gm.Character and gm.Root:IsDescendantOf(gm.Character) then
+pcall(function()
+gm.Root.CFrame=saved
+if typeof(linear)=='Vector3' then gm.Root.AssemblyLinearVelocity=linear end
+if typeof(angular)=='Vector3' then gm.Root.AssemblyAngularVelocity=angular end
+end)
+end
+end
+function __ookiiTamatamaState.GodMode.RandomXYZ(clientCFrame)
+local gm=__ookiiTamatamaState.GodMode
+local distance=gm.Distance
+local origin=clientCFrame.Position
+local axis,sign=gm.TravelAxis,gm.TravelSign
+local signedDistance=distance*sign
+local x,y,z=signedDistance,signedDistance,signedDistance
+if axis==1 then x=-x
+elseif axis==2 then y=-y
+else z=-z end
+local offset=Vector3.new(x,y,z)
+if sign==1 then
+gm.TravelSign=-1
+else
+gm.TravelSign=1
+gm.TravelAxis=(axis+GM_Rng:NextInteger(0,1))%3+1
+end
+return CFrame.new(origin+offset)*CFrame.fromOrientation(
+GM_Rng:NextNumber(0,2*math.pi),GM_Rng:NextNumber(0,2*math.pi),GM_Rng:NextNumber(0,2*math.pi))
+end
+function __ookiiTamatamaState.GodMode.CanRun()
+local gm=__ookiiTamatamaState.GodMode
+return gm.Enabled and __ookiiTamatamaState.IsCurrent() and not Library.Unloaded
+and gm.Character==GM_Local.Character and gm.Root and gm.Root.Parent
+and gm.Humanoid and gm.Humanoid.Parent and gm.Humanoid.Health>0
+end
+function __ookiiTamatamaState.GodMode.Step()
+local gm=__ookiiTamatamaState.GodMode
+if gm.Enabled then
+local character=GM_Local.Character
+local root=character and character:FindFirstChild('HumanoidRootPart')
+local humanoid=character and character:FindFirstChildOfClass('Humanoid')
+if character~=gm.Character or root~=gm.Root or humanoid~=gm.Humanoid then
+__ookiiTamatamaState.GodMode.Restore()
+gm.Generation+=1
+gm.Character=character;gm.Root=root;gm.Humanoid=humanoid;gm.ServerCFrame=nil
+if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('God Mode') end
+end
+end
+if not __ookiiTamatamaState.GodMode.CanRun() or __ookiiTamatamaState.MovementSwitching
+or (__ookiiTamatamaState.MovementAllowed and not __ookiiTamatamaState.MovementAllowed('GodMode')) then
+__ookiiTamatamaState.GodMode.Restore()
+if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('God Mode') end
+return
+end
+__ookiiTamatamaState.GodMode.Restore()
+local root=gm.Root
+local clientCFrame=root.CFrame
+local p=clientCFrame.Position
+if not (math.abs(p.X)<10000000 and math.abs(p.Y)<10000000 and math.abs(p.Z)<10000000) then
+return
+end
+gm.SavedCFrame=clientCFrame
+gm.SavedLinearVelocity=root.AssemblyLinearVelocity
+gm.SavedAngularVelocity=root.AssemblyAngularVelocity
+local finalCFrame=nil
+local ok=pcall(function()
+finalCFrame=__ookiiTamatamaState.GodMode.RandomXYZ(clientCFrame)
+root.CFrame=finalCFrame
+finalCFrame=root.CFrame
+gm.ServerCFrame=finalCFrame
+end)
+if not ok then
+gm.ServerCFrame=nil
+__ookiiTamatamaState.GodMode.Restore()
+if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('God Mode') end
+elseif finalCFrame and type(__ookiiTamatamaState.RealPositionPush)=='function' then
+__ookiiTamatamaState.RealPositionPush(finalCFrame,'God Mode')
+end
+end
+function __ookiiTamatamaState.GodMode.Bind(character)
+local gm=__ookiiTamatamaState.GodMode
+gm.Generation+=1
+local generation=gm.Generation
+__ookiiTamatamaState.GodMode.Restore()
+gm.Character=character;gm.Root=nil;gm.Humanoid=nil;gm.ServerCFrame=nil
+if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('God Mode') end
+if not character then return end
+local readyRoot=character:FindFirstChild('HumanoidRootPart')
+local readyHum=character:FindFirstChildOfClass('Humanoid')
+if readyRoot and readyHum then
+gm.Root=readyRoot;gm.Humanoid=readyHum
+return
+end
+task.spawn(function()
+local root=character:FindFirstChild('HumanoidRootPart') or character:WaitForChild('HumanoidRootPart',8)
+local humanoid=character:FindFirstChildOfClass('Humanoid') or character:WaitForChild('Humanoid',8)
+if not gm.Enabled or generation~=gm.Generation or GM_Local.Character~=character then return end
+if root and humanoid then gm.Root=root;gm.Humanoid=humanoid end
+end)
+end
+function __ookiiTamatamaState.GodMode.StartRender()
+local gm=__ookiiTamatamaState.GodMode
+if gm.RenderBound or gm.RenderConnection then return end
+local ok=pcall(function()
+GM_Run:BindToRenderStep(gm.RenderName,Enum.RenderPriority.First.Value,__ookiiTamatamaState.GodMode.Restore)
+end)
+if ok then gm.RenderBound=true else gm.RenderConnection=GM_Run.RenderStepped:Connect(__ookiiTamatamaState.GodMode.Restore) end
+end
+function __ookiiTamatamaState.GodMode.StopRender()
+local gm=__ookiiTamatamaState.GodMode
+if gm.RenderBound then pcall(function() GM_Run:UnbindFromRenderStep(gm.RenderName) end);gm.RenderBound=false end
+if gm.RenderConnection then gm.RenderConnection:Disconnect();gm.RenderConnection=nil end
+__ookiiTamatamaState.GodMode.Restore()
+end
+function __ookiiTamatamaState.GodMode.SetEnabled(value)
+local gm=__ookiiTamatamaState.GodMode
+value=value==true
+if gm.Enabled==value then return end
+gm.Enabled=value
+if value then
+__ookiiTamatamaState.ClaimMovement('GodMode')
+__ookiiTamatamaState.GodMode.StartRender()
+__ookiiTamatamaState.GodMode.Bind(GM_Local.Character)
+gm.CharacterConnection=GM_Local.CharacterAdded:Connect(function(character) __ookiiTamatamaState.GodMode.Bind(character) end)
+if GM_Run.PreSimulation then
+gm.PreConnection=GM_Run.PreSimulation:Connect(__ookiiTamatamaState.GodMode.Restore)
+end
+if GM_Run.PostSimulation then
+gm.PostConnection=GM_Run.PostSimulation:Connect(__ookiiTamatamaState.GodMode.Step)
+else
+gm.HeartbeatConnection=GM_Run.Heartbeat:Connect(__ookiiTamatamaState.GodMode.Step)
+end
+else
+gm.Generation+=1
+if gm.PreConnection then gm.PreConnection:Disconnect();gm.PreConnection=nil end
+if gm.PostConnection then gm.PostConnection:Disconnect();gm.PostConnection=nil end
+if gm.HeartbeatConnection then gm.HeartbeatConnection:Disconnect();gm.HeartbeatConnection=nil end
+if gm.CharacterConnection then gm.CharacterConnection:Disconnect();gm.CharacterConnection=nil end
+__ookiiTamatamaState.GodMode.StopRender()
+if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('God Mode') end
+gm.ServerCFrame=nil;gm.Root=nil;gm.Humanoid=nil;gm.Character=nil
+if __ookiiTamatamaState.MovementOwner=='GodMode' then __ookiiTamatamaState.MovementOwner=nil end
+end
+end
+__ookiiTamatamaState.RuntimeCleanups.GodModeStop=function() __ookiiTamatamaState.GodMode.SetEnabled(false) end
 end
 
--- Initialize the controller before the VM constructs the native toggle.
+    env.__YUREI_GOD_SET=function(value)
+        state.GodMode.SetEnabled(value==true)
+    end
+    -- The UI is constructed after this controller is initialized. Release
+    -- all connections if the application is unloaded or the UI is destroyed.
+    env.__MOD_GOD_CONTROLLER_CLEANUP=function()
+        Library.Unloaded=true
+        state.GodMode.SetEnabled(false)
+        if env.__YUREI_GOD_SET then env.__YUREI_GOD_SET=nil end
+    end
+end
 startGodModeController()
 
 local function __modModeController()
@@ -496771,243 +497116,1174 @@ end
 
 __modV62BootPhase('runApplication: begin')
 
--- v78: Counter modes adapted from Anal_Kill_Triggerbot_Body_Fixed(2).
--- A separate single movement owner: Rage, God Mode and Bait always take precedence.
-do
+-- Original Ookii Tamatama Counter movement core (verbatim movement/math routines),
+-- wrapped with adapters for the current UI and movement-ownership state.
+local function __modV85OriginalCounterRuntime()
     local env=(getgenv and getgenv()) or _G
-    local run=game:GetService('RunService')
     local players=game:GetService('Players')
-    local localPlayer=players.LocalPlayer
-    local rng=Random.new()
-    local ctr={Enabled=false,Mode='UE Counter',Generation=0,Active=false,
-        Started=0,LastSwitch=0,OnTarget=false,Target=nil,VoidAt=nil,LastScatter=0,UEState=2,UEStateAt=0,
-        CycleMs=50,FlyMs=25,Boost=100000,BoostMs=600,FlySpeed=15000,ZigAmp=400,ZigFreq=8,
-        Depth=6,Radius=30,VoidSpeed=3000,Stay=.35,Gap=.5,Lead=6,LegitDelay=3,TargetRange=5000,
-        V67Cooldown=.2,V67Distance=500,LastV67=0,FlyPosition=nil,NextBoost=0,StopPosition=nil,StopIndex=-1,
-        Root=nil,Character=nil,Humanoid=nil,Home=nil,SavedPlatform=nil,SavedSpeed=nil,SavedRotate=nil,
-        Stops={},LastStop=nil,Connection=nil,Respawn=nil,LastError=0}
-    local function modesBusy()
-        local t=rawget(env,'Toggles') or {}
-        for _,id in ipairs({'ragebot_enabled','yurei_god_mode','yurei_baiting','mod_rage_god_bait'}) do
-            local x=t[id]
-            if x and x.Value==true then return true end
-        end
-        return false
-    end
-    local function rootAndHumanoid()
-        local char=localPlayer and localPlayer.Character
-        local hum=char and char:FindFirstChildOfClass('Humanoid')
-        local root=char and char:FindFirstChild('HumanoidRootPart')
-        if not hum or hum.Health<=0 or not root or not root.Parent then return nil end
-        return root,hum,char
-    end
-    local function restore()
-        local hum=ctr.Humanoid
-        if hum and hum.Parent then
-            pcall(function()
-                if ctr.SavedPlatform~=nil then hum.PlatformStand=ctr.SavedPlatform end
-                if ctr.SavedSpeed~=nil then hum.WalkSpeed=ctr.SavedSpeed end
-                if ctr.SavedRotate~=nil then hum.AutoRotate=ctr.SavedRotate end
-            end)
-        end
-        ctr.SavedPlatform=nil;ctr.SavedSpeed=nil;ctr.SavedRotate=nil
-    end
-    local function reset(reposition)
-        if reposition and ctr.Root and ctr.Root.Parent and ctr.Home and not modesBusy() then
-            pcall(function()
-                ctr.Root.CFrame=CFrame.new(ctr.Home)
-                ctr.Root.AssemblyLinearVelocity=Vector3.zero
-                ctr.Root.AssemblyAngularVelocity=Vector3.zero
-            end)
-        end
-        restore()
-        ctr.Active=false;ctr.Root=nil;ctr.Character=nil;ctr.Humanoid=nil
-        ctr.Home=nil;ctr.Target=nil;ctr.VoidAt=nil;ctr.FlyPosition=nil;ctr.Stops={}
-        ctr.OnTarget=false;ctr.StopPosition=nil;ctr.StopIndex=-1
-    end
-    local function enemy(p)
-        if not p or p==localPlayer then return nil end
-        local char=p.Character
-        local hum=char and char:FindFirstChildOfClass('Humanoid')
-        local root=char and char:FindFirstChild('HumanoidRootPart')
-        if not root or not hum or hum.Health<=0 then return nil end
-        local a=localPlayer:GetAttribute('TeamID');local b=p:GetAttribute('TeamID')
-        if a~=nil and b~=nil and a==b then return nil end
-        if a==nil and b==nil and localPlayer.Team and p.Team==localPlayer.Team then return nil end
-        local mine=localPlayer.Character
-        local e0=mine and mine:GetAttribute('EnvironmentID')
-        local e1=char:GetAttribute('EnvironmentID')
-        if e0~=nil and e1~=nil and e0~=e1 then return nil end
-        return root
-    end
-    local function findTarget()
-        local best,bestRoot,dist=nil,nil,math.huge
-        for _,p in ipairs(players:GetPlayers()) do
-            local er=enemy(p)
-            if er and ctr.Home then
-                local d=(er.Position-ctr.Home).Magnitude
-                if d<dist and d<=ctr.TargetRange then best,bestRoot,dist=p,er,d end
+    local library=rawget(env,'Library')
+    local active=true
+    local owner=nil
+    local __ookiiTamatamaState={}
+    __ookiiTamatamaState.IsCurrent=function() return active and library and not library.Unloaded end
+    __ookiiTamatamaState.PlayerCache={Get=function() return players:GetPlayers() end}
+    __ookiiTamatamaState.MovementOwner=nil
+    __ookiiTamatamaState.MovementAllowed=function(name)
+        if not active then return false end
+        local mode=rawget(env,'__MOD_ACTIVE_MODE')
+        if mode=='rage' or mode=='god' or mode=='bait' then return false end
+        local toggles=rawget(env,'Toggles')
+        if type(toggles)=='table' then
+            for _,id in ipairs({'ragebot_enabled','yurei_god_mode','yurei_baiting'}) do
+                if toggles[id] and toggles[id].Value==true then return false end
             end
         end
-        return best,bestRoot
+        return true
     end
-    local function hold(root,pos,tilt)
-        if not root or not root.Parent or typeof(pos)~='Vector3' then return end
-        root.CFrame=CFrame.new(pos)*CFrame.Angles(tilt or 0,0,0)
-        root.AssemblyLinearVelocity=Vector3.zero
-        root.AssemblyAngularVelocity=Vector3.zero
+    __ookiiTamatamaState.ClaimMovement=function(name)
+        __ookiiTamatamaState.MovementOwner=name
     end
-    local function buildStops(root)
-        ctr.Stops={};ctr.LastStop=nil
-        local params=RaycastParams.new()
-        params.FilterType=Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances={localPlayer.Character,workspace.CurrentCamera}
-        params.RespectCanCollide=true
-        local home=ctr.Home or root.Position
-        for _=1,60 do
-            if #ctr.Stops>=16 then break end
-            local angle=rng:NextNumber(0,math.pi*2)
-            local dist=rng:NextNumber(4,math.max(ctr.Radius,5))
-            local origin=home+Vector3.new(math.cos(angle)*dist,8,math.sin(angle)*dist)
-            local hit=workspace:Raycast(origin,Vector3.new(0,-30,0),params)
-            if hit and hit.Normal.Y>.7 and hit.Instance then
-                local name=hit.Instance.Name:lower()
-                if not name:find('death',1,true) and not name:find('kill',1,true) and not name:find('lava',1,true) then
-                    ctr.Stops[#ctr.Stops+1]=hit.Position-Vector3.new(0,ctr.Depth,0)
-                end
-            end
+    __ookiiTamatamaState.FrameBus={Connect=function(phase,name,callback)
+        local run=game:GetService('RunService')
+        return run.Heartbeat:Connect(callback)
+    end}
+    __ookiiTamatamaState.Scheduler={Tasks={}}
+    local Library=library or {Unloaded=false}
+local ctrRun = game:GetService('RunService')
+local ctrPlayers = game:GetService('Players')
+local ctrWorkspace = game:GetService('Workspace')
+local ctrLocal = ctrPlayers.LocalPlayer
+local ctrRandom = Random.new()
+local ctr = {
+Enabled=false,Mode='UE Counter',
+CycleMs=50,FlyMs=25,Boost=100000,BoostMs=600,FlySpeed=15000,
+ZigAmp=400,ZigFreq=8,Depth=6,Radius=30,
+VoidSpeed=3000,Stay=0.35,Gap=0.5,Lead=6,LegitDelay=3,TargetRange=5000,
+Status='off',Connection=nil,RespawnConnection=nil,LastErrorAt=0,Generation=0,
+Character=nil,Root=nil,Humanoid=nil,SavedHumanoid=nil,SavedPlatformStand=nil,
+SavedWalkSpeed=nil,SavedAutoRotate=nil,Home=nil,Active=false,
+StartTime=0,BoostAt=0,FlyPosition=nil,StopPosition=nil,StopIndex=-1,
+Stops={},LastStopIndex=nil,LastBuildPosition=nil,
+UEState=2,UEStateAt=0,LastScatter=0,LastVoidPosition=nil,
+V67Cooldown=0.2,V67Distance=500,V67LastTeleport=nil,
+Target=nil,TargetSince=0,OnTarget=false,TargetSwitchAt=0,
+}
+local ctrModeValues={
+['ue counter v67']={V67Cooldown=0.2,V67Distance=500},
+['Kicia Counter']={CycleMs=50,FlyMs=25,Boost=100000,BoostMs=600,FlySpeed=15000,ZigAmp=400,ZigFreq=8,Depth=6},
+['Solix Counter']={CycleMs=50,FlyMs=25,Boost=100000,BoostMs=600,FlySpeed=15000,ZigAmp=400,ZigFreq=8,Depth=6,Radius=30},
+}
+local function ctrApplyModeValues(mode)
+local values=ctrModeValues[mode]
+if not values then return end
+for field,value in pairs(values) do ctr[field]=value end
+end
+local function ctrAlive()
+return ctr.Enabled and __ookiiTamatamaState.IsCurrent() and not Library.Unloaded
+end
+__ookiiTamatamaState.CounterRuntimeActive=function() return ctrAlive() and ctr.Active end
+local function ctrEnemy(p)
+if not p or p==ctrLocal or p.Parent~=ctrPlayers then return nil end
+local char=p.Character
+local hum=char and char:FindFirstChildOfClass('Humanoid')
+local root=char and char:FindFirstChild('HumanoidRootPart')
+if not hum or hum.Health<=0 or not root then return nil end
+local t0=ctrLocal:GetAttribute('TeamID')
+local t1=p:GetAttribute('TeamID')
+if t0~=nil and t1~=nil then
+if t0==t1 then return nil end
+elseif ctrLocal.Team and p.Team and ctrLocal.Team==p.Team then
+return nil
+end
+local localChar=ctrLocal.Character
+local e0=localChar and localChar:GetAttribute('EnvironmentID')
+local e1=char:GetAttribute('EnvironmentID')
+if e0~=nil and e1~=nil and e0~=e1 then return nil end
+return root,hum
+end
+local function ctrGetRoot()
+local char=ctrLocal.Character
+local hum=char and char:FindFirstChildOfClass('Humanoid')
+local root=char and char:FindFirstChild('HumanoidRootPart')
+if not hum or hum.Health<=0 or not root or not root.Parent then return nil end
+return root,hum,char
+end
+local function ctrRestoreHumanoid()
+local hum=ctr.SavedHumanoid
+if hum and hum.Parent then
+pcall(function()
+if ctr.SavedPlatformStand~=nil then hum.PlatformStand=ctr.SavedPlatformStand end
+if ctr.SavedWalkSpeed~=nil then hum.WalkSpeed=ctr.SavedWalkSpeed end
+if ctr.SavedAutoRotate~=nil then hum.AutoRotate=ctr.SavedAutoRotate end
+end)
+end
+ctr.SavedHumanoid=nil
+ctr.SavedPlatformStand=nil
+ctr.SavedWalkSpeed=nil
+ctr.SavedAutoRotate=nil
+end
+local function ctrReset(reposition)
+if reposition and ctr.Home then
+local root,hum=ctrGetRoot()
+if root and root==ctr.Root then
+pcall(function()
+root.CFrame=CFrame.new(ctr.Home)*CFrame.Angles(0,ctr.Root.Orientation.Y*math.pi/180,0)
+root.AssemblyLinearVelocity=Vector3.zero
+root.AssemblyAngularVelocity=Vector3.zero
+end)
+end
+end
+ctrRestoreHumanoid()
+ctr.Active=false
+ctr.Character=nil;ctr.Root=nil;ctr.Humanoid=nil;ctr.Home=nil
+ctr.FlyPosition=nil;ctr.StopPosition=nil;ctr.Stops={};ctr.LastStopIndex=nil
+ctr.Target=nil;ctr.OnTarget=false;ctr.LastVoidPosition=nil
+ctr.StartTime=0;ctr.BoostAt=0;ctr.StopIndex=-1
+ctr.UEState=2;ctr.UEStateAt=0;ctr.LastScatter=0
+ctr.V67LastTeleport=nil
+end
+local function ctrSetStatus(str)
+ctr.Status=tostring(str or '')
+end
+local function ctrDestroyHUD()
+local roots={game:GetService('CoreGui')}
+local playerGui=ctrLocal:FindFirstChildOfClass('PlayerGui')
+if playerGui then roots[#roots+1]=playerGui end
+for _,root in ipairs(roots) do
+local old=root:FindFirstChild('OokiiTamatamaNebulaCounterStatus')
+if old then pcall(function() old:Destroy() end) end
+end
+pcall(function()
+if type(gethui)=='function' then
+local root=gethui()
+if root then
+local old=root:FindFirstChild('OokiiTamatamaNebulaCounterStatus')
+if old then old:Destroy() end
+end
+end
+end)
+end
+ctrDestroyHUD()
+local function ctrBuildStops(root)
+ctr.Stops={};ctr.LastStopIndex=nil
+local params=RaycastParams.new()
+params.FilterType=Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances={ctrLocal.Character,ctrWorkspace.CurrentCamera}
+params.RespectCanCollide=true
+local base=ctr.Home or root.Position
+for _=1,60 do
+if #ctr.Stops>=16 then break end
+local angle=ctrRandom:NextNumber(0,math.pi*2)
+local dist=ctrRandom:NextNumber(4,math.max(ctr.Radius,5))
+local rayFrom=base+Vector3.new(math.cos(angle)*dist,8,math.sin(angle)*dist)
+local ok,hit=pcall(function() return ctrWorkspace:Raycast(rayFrom,Vector3.new(0,-30,0),params) end)
+if ok and hit and hit.Normal.Y>0.7 and hit.Instance then
+local partName=hit.Instance.Name:lower()
+if not partName:find('death',1,true) and not partName:find('kill',1,true) and not partName:find('lava',1,true) then
+ctr.Stops[#ctr.Stops+1]=hit.Position-Vector3.new(0,ctr.Depth,0)
+end
+end
+end
+end
+local function ctrInit(root,hum,char,now)
+ctrRestoreHumanoid()
+ctr.Character=char;ctr.Root=root;ctr.Humanoid=hum
+ctr.Home=root.Position;ctr.StartTime=now;ctr.BoostAt=now
+ctr.FlyPosition=root.Position;ctr.StopIndex=-1;ctr.StopPosition=nil
+ctr.Target=nil;ctr.TargetSince=now;ctr.OnTarget=false;ctr.TargetSwitchAt=now
+ctr.UEState=2;ctr.UEStateAt=now;ctr.LastScatter=now;ctr.LastVoidPosition=nil
+ctr.V67LastTeleport=nil
+ctr.Stops={};ctr.LastStopIndex=nil
+if ctr.Mode=='Solix Counter' then ctrBuildStops(root) end
+ctr.SavedHumanoid=hum;ctr.SavedPlatformStand=hum.PlatformStand
+ctr.SavedWalkSpeed=hum.WalkSpeed;ctr.SavedAutoRotate=hum.AutoRotate
+ctr.Active=true
+end
+local function ctrHoldPosition(root,pos,rot)
+if not root or not root.Parent or typeof(pos)~='Vector3' then return end
+pcall(function()
+root.CFrame=CFrame.new(pos)*CFrame.Angles(rot,0,0)
+root.AssemblyLinearVelocity=Vector3.zero
+root.AssemblyAngularVelocity=Vector3.zero
+end)
+end
+local function ctrGetStop()
+local home=ctr.Home
+if not home then return nil end
+if ctr.Mode~='Solix Counter' or #ctr.Stops==0 then
+return home-Vector3.new(0,ctr.Depth,0)
+end
+local count=#ctr.Stops
+local idx=ctrRandom:NextInteger(1,count)
+if count>1 and idx==ctr.LastStopIndex then idx=idx%count+1 end
+ctr.LastStopIndex=idx
+return ctr.Stops[idx]
+end
+local function ctrKiciaSolixStep(root,dt,now)
+local cycle=math.max(ctr.CycleMs,5)/1000
+local flyWindow=math.min(ctr.FlyMs/1000,cycle*0.95)
+local t=math.max(0,now-ctr.StartTime)
+local flying=(t%cycle)<flyWindow
+if now>=ctr.BoostAt then
+if flying then ctr.FlyPosition=ctr.FlyPosition+Vector3.new(0,ctr.Boost,0) end
+ctr.BoostAt=now+math.max(1,ctr.BoostMs)/1000
+end
+if flying then
+local x=math.cos(t*ctr.ZigFreq)*ctr.ZigAmp*dt
+ctr.FlyPosition=ctr.FlyPosition+Vector3.new(x,ctr.FlySpeed*dt,0)
+ctrHoldPosition(root,ctr.FlyPosition,-math.pi/2)
+ctrSetStatus('flying')
+else
+local idx=math.floor(t/cycle)
+if ctr.StopIndex~=idx or not ctr.StopPosition then
+ctr.StopIndex=idx
+ctr.StopPosition=ctrGetStop()
+end
+ctrHoldPosition(root,ctr.StopPosition,math.pi/2)
+ctrSetStatus('underground')
+end
+end
+local function ctrFindTarget()
+local home=ctr.Home
+if not home then return nil,nil end
+local best,bestRoot,bestDist=nil,nil,math.huge
+for _,p in ipairs(__ookiiTamatamaState.PlayerCache.Get()) do
+local root=ctrEnemy(p)
+if root then
+local distance=(root.Position-home).Magnitude
+if distance<=ctr.TargetRange and distance<bestDist then
+best,bestRoot,bestDist=p,root,distance
+end
+end
+end
+return best,bestRoot
+end
+local function ctrMoveToVoid(root,now)
+if not ctr.LastVoidPosition then
+local home=ctr.Home or root.Position
+ctr.LastVoidPosition=home+Vector3.new(
+ctrRandom:NextNumber(-2500,2500),ctrRandom:NextNumber(500,1200),
+ctrRandom:NextNumber(-2500,2500))
+end
+ctrHoldPosition(root,ctr.LastVoidPosition,-math.pi/2)
+end
+local function ctrUEStep(root,hum,now,dt)
+pcall(function()
+hum.PlatformStand=true
+hum.WalkSpeed=0
+hum.AutoRotate=false
+end)
+local selected,enemyRoot=ctrFindTarget()
+local armed=(now-ctr.StartTime)>=ctr.LegitDelay
+if selected and armed then
+if ctr.Target~=selected then
+ctr.Target=selected;ctr.OnTarget=false;ctr.TargetSwitchAt=now-ctr.Gap
+end
+if not ctr.OnTarget then
+if now-ctr.TargetSwitchAt>=ctr.Gap then
+ctr.OnTarget=true;ctr.TargetSwitchAt=now
+end
+elseif now-ctr.TargetSwitchAt>=ctr.Stay then
+ctr.OnTarget=false;ctr.TargetSwitchAt=now
+ctr.LastVoidPosition=nil
+end
+if ctr.OnTarget and enemyRoot.Parent then
+local pos=enemyRoot.Position
+local vel=enemyRoot.AssemblyLinearVelocity
+if vel.Magnitude>0.5 and vel.Magnitude<10000 then
+pos=pos+vel.Unit*ctr.Lead
+end
+local destroyY=ctrWorkspace.FallenPartsDestroyHeight
+if pos.Y<=destroyY+8 then
+ctrMoveToVoid(root,now)
+ctrSetStatus('target below map')
+return
+end
+pcall(function()
+root.CFrame=CFrame.new(pos+Vector3.new(0,0,1),pos+enemyRoot.CFrame.LookVector)*CFrame.Angles(-math.pi/2,0,0)
+root.AssemblyLinearVelocity=Vector3.zero
+root.AssemblyAngularVelocity=Vector3.zero
+end)
+ctrSetStatus('on '..selected.Name:sub(1,14))
+return
+end
+ctrMoveToVoid(root,now)
+ctrSetStatus('waiting on '..selected.Name:sub(1,14))
+return
+end
+ctr.Target=nil;ctr.OnTarget=false
+local elapsed=now-ctr.UEStateAt
+if ctr.UEState==1 then
+if elapsed>=15 then
+ctr.UEState=2;ctr.UEStateAt=now
+else
+pcall(function() root.AssemblyLinearVelocity=Vector3.new(0,ctr.VoidSpeed,0) end)
+if now-ctr.LastScatter>=10 then
+ctr.LastScatter=now
+pcall(function()
+root.CFrame=CFrame.new(root.Position+Vector3.new(
+ctrRandom:NextNumber(-2500,2500),ctrRandom:NextNumber(500,1200),
+ctrRandom:NextNumber(-2500,2500)))*CFrame.Angles(-math.pi/2,0,0)
+end)
+end
+end
+else
+local y=root.Position.Y
+local floorY=y-1000
+ctrHoldPosition(root,Vector3.new(root.Position.X,y-(y-floorY)*0.5,root.Position.Z),-math.pi/2)
+ctr.UEState=1;ctr.UEStateAt=now;ctr.LastScatter=now
+end
+if selected and not armed then
+ctrSetStatus(('arming in %.1fs'):format(math.max(0,ctr.LegitDelay-(now-ctr.StartTime))))
+else
+ctrSetStatus('in the void')
+end
+end
+local function ctrV67Step(root,now)
+if ctr.V67LastTeleport and now-ctr.V67LastTeleport<ctr.V67Cooldown then return end
+ctr.V67LastTeleport=now
+root.CFrame=CFrame.new(root.Position+Vector3.new(0,ctr.V67Distance,0))
+ctrSetStatus('ascending')
+end
+local function ctrTick(dt)
+if not ctrAlive() then return end
+if not __ookiiTamatamaState.MovementAllowed('OokiiCounterEnabled') then
+if ctr.Active then ctrRestoreHumanoid();ctr.Active=false end
+ctrSetStatus('waiting for movement or map')
+return
+end
+local now=os.clock()
+local root,hum,char=ctrGetRoot()
+if not root then
+if ctr.Active then ctrReset(false) end
+ctrSetStatus('no character');return
+end
+if not ctr.Active or char~=ctr.Character or root~=ctr.Root or hum~=ctr.Humanoid then
+ctrInit(root,hum,char,now)
+end
+dt=math.clamp(tonumber(dt) or 0,0,0.10)
+if ctr.Mode=='UE Counter' then ctrUEStep(root,hum,now,dt)
+elseif ctr.Mode=='ue counter v67' then ctrV67Step(root,now)
+else ctrKiciaSolixStep(root,dt,now) end
+end
+local function ctrEnsureConnections()
+if not ctrAlive() then return end
+local generation=ctr.Generation
+if not ctr.RespawnConnection or not ctr.RespawnConnection.Connected then
+ctr.RespawnConnection=ctrLocal.CharacterAdded:Connect(function()
+if generation~=ctr.Generation or not ctrAlive() then return end
+ctrReset(false)
+ctrSetStatus('respawning')
+end)
+end
+if not ctr.Connection or not ctr.Connection.Connected then
+ctr.Connection=__ookiiTamatamaState.FrameBus.Connect('Heartbeat','CounterMain',function(dt)
+if generation~=ctr.Generation or not ctrAlive() then return end
+local now=os.clock()
+if now<(ctr.RetryAt or 0) then return end
+local ok,err=pcall(ctrTick,dt)
+if not ok then
+ctr.RetryAt=now+.20
+pcall(ctrReset,false)
+ctrSetStatus('retrying after error')
+if now-ctr.LastErrorAt>2 then
+ctr.LastErrorAt=now
+warn('[Ookii Tamatama Nebula Counter] '..tostring(err))
+end
+end
+end)
+end
+end
+local function ctrSetEnabled(enabled,restart)
+enabled=enabled==true
+if enabled==ctr.Enabled and not restart then
+if enabled then ctrEnsureConnections() end
+return
+end
+ctr.Generation+=1
+ctr.Enabled=false
+ctr.RetryAt=0
+ctr.LastErrorAt=0
+for _,name in ipairs({'Connection','RespawnConnection'}) do
+local connection=ctr[name]
+ctr[name]=nil
+if connection then pcall(function() connection:Disconnect() end) end
+end
+local owned=__ookiiTamatamaState.MovementOwner=='OokiiCounterEnabled'
+ctrReset(not enabled and owned)
+if owned then __ookiiTamatamaState.MovementOwner=nil end
+if not enabled then
+ctrSetStatus('off');ctrDestroyHUD();return
+end
+ctr.Enabled=true
+__ookiiTamatamaState.ClaimMovement('OokiiCounterEnabled')
+ctrSetStatus('starting')
+local mapTask=__ookiiTamatamaState.Scheduler.Tasks.MapSafety
+if mapTask then mapTask.Next=0 end
+ctrEnsureConnections()
+end
+
+local ctrVisual={Enabled=false,Proxy=nil,Connection=nil,JumpConnection=nil,RespawnConnection=nil,
+Controls=nil,NextControlLookup=0,Position=nil,VerticalSpeed=0,JumpRequested=false,
+CameraSubject=nil,CameraType=nil,
+RenderName='OokiiTamatama_CounterNormalView',RenderBound=false}
+local function ctrVisualControls()
+if ctrVisual.Controls then return ctrVisual.Controls end
+if os.clock()<ctrVisual.NextControlLookup then return nil end
+ctrVisual.NextControlLookup=os.clock()+0.75
+local scripts=ctrLocal:FindFirstChild('PlayerScripts')
+local module=scripts and scripts:FindFirstChild('PlayerModule')
+if not module or not module:IsA('ModuleScript') then return nil end
+local ok,loaded=pcall(require,module)
+if not ok or type(loaded)~='table' or type(loaded.GetControls)~='function' then return nil end
+local success,controls=pcall(loaded.GetControls,loaded)
+if success then ctrVisual.Controls=controls end
+return ctrVisual.Controls
+end
+local function ctrVisualStop()
+ctrVisual.Enabled=false
+if ctrVisual.RenderBound then
+pcall(function() ctrRun:UnbindFromRenderStep(ctrVisual.RenderName) end)
+ctrVisual.RenderBound=false
+end
+for _,name in ipairs({'Connection','JumpConnection','RespawnConnection'}) do
+local conn=ctrVisual[name]
+if conn then pcall(function() conn:Disconnect() end);ctrVisual[name]=nil end
+end
+local camera=ctrWorkspace.CurrentCamera
+if camera and (camera.CameraSubject==ctrVisual.Proxy or camera.CameraSubject==nil) then
+local char=ctrLocal.Character
+local humanoid=char and char:FindFirstChildOfClass('Humanoid')
+pcall(function()
+camera.CameraType=ctrVisual.CameraType or Enum.CameraType.Custom
+camera.CameraSubject=(ctrVisual.CameraSubject and ctrVisual.CameraSubject.Parent and ctrVisual.CameraSubject) or humanoid
+end)
+end
+if ctrVisual.Proxy then pcall(function() ctrVisual.Proxy:Destroy() end) end
+ctrVisual.Proxy=nil;ctrVisual.Position=nil;ctrVisual.Controls=nil
+ctrVisual.CameraSubject=nil;ctrVisual.CameraType=nil;ctrVisual.NextControlLookup=0
+ctrVisual.VerticalSpeed=0;ctrVisual.JumpRequested=false
+end
+local function ctrVisualStart()
+if ctrVisual.Enabled then return end
+if game.GameId~=6035872082 then return end
+local camera=ctrWorkspace.CurrentCamera
+if not camera then return end
+local root,hum=ctrGetRoot()
+if not root or not hum then return end
+ctrVisual.Enabled=true
+ctrVisual.CameraSubject=camera.CameraSubject
+ctrVisual.CameraType=camera.CameraType
+ctrVisual.Position=ctr.Home or root.Position
+ctrVisual.VerticalSpeed=0
+local proxy=Instance.new('Part')
+proxy.Name='OokiiCounterCameraProxy_Local'
+proxy.Size=Vector3.new(1,2,1)
+proxy.Anchored=true;proxy.CanCollide=false;proxy.CanTouch=false;proxy.CanQuery=false
+proxy.Transparency=1;proxy.CastShadow=false
+proxy.CFrame=CFrame.new(ctrVisual.Position)
+proxy.Parent=ctrWorkspace
+ctrVisual.Proxy=proxy
+local spectateState=__ookiiTamatamaState.NebulaGunAndSpectate
+if not (type(spectateState)=='table' and spectateState.Spectate) then
+pcall(function() camera.CameraType=Enum.CameraType.Custom;camera.CameraSubject=proxy end)
+end
+local renderOk=pcall(function()
+ctrRun:BindToRenderStep(ctrVisual.RenderName,Enum.RenderPriority.Camera.Value+65,function()
+if not ctrVisual.Enabled or not __ookiiTamatamaState.IsCurrent() or Library.Unloaded then return end
+local activeCamera=ctrWorkspace.CurrentCamera
+local viewPart=ctrVisual.Proxy
+if not activeCamera or not viewPart or not viewPart.Parent then return end
+local free=Library.Toggles and Library.Toggles.OokiiFreeCameraEnabled
+local spectateState=__ookiiTamatamaState.NebulaGunAndSpectate
+if (free and free.Value) or (type(spectateState)=='table' and spectateState.Spectate) then return end
+local character=ctrLocal.Character
+local realRoot=character and character:FindFirstChild('HumanoidRootPart')
+if not realRoot then return end
+local delta=viewPart.Position-realRoot.Position
+if delta.Magnitude<1 then return end
+local focusDistReal=(activeCamera.Focus.Position-realRoot.Position).Magnitude
+local focusDistView=(activeCamera.Focus.Position-viewPart.Position).Magnitude
+local posDistReal=(activeCamera.CFrame.Position-realRoot.Position).Magnitude
+local posDistView=(activeCamera.CFrame.Position-viewPart.Position).Magnitude
+if focusDistReal+3<focusDistView or (posDistReal+4<posDistView and posDistReal<80) then
+pcall(function()
+activeCamera.CFrame=activeCamera.CFrame+delta
+activeCamera.Focus=activeCamera.Focus+delta
+end)
+end
+end)
+end)
+ctrVisual.RenderBound=renderOk
+ctrVisual.JumpConnection=game:GetService('UserInputService').JumpRequest:Connect(function()
+if ctrVisual.Enabled then ctrVisual.JumpRequested=true end
+end)
+ctrVisual.RespawnConnection=ctrLocal.CharacterAdded:Connect(function()
+if not ctrVisual.Enabled then return end
+ctrVisual.Controls=nil
+ctrVisual.NextControlLookup=0
+task.defer(function()
+if ctrVisual.Enabled and ctrVisual.Proxy then
+local newRoot=ctrLocal.Character and ctrLocal.Character:FindFirstChild('HumanoidRootPart')
+if newRoot then
+ctrVisual.Position=newRoot.Position;ctrVisual.VerticalSpeed=0
+ctrVisual.Proxy.CFrame=CFrame.new(newRoot.Position)
+end
+local cam=ctrWorkspace.CurrentCamera
+local spectateState=__ookiiTamatamaState.NebulaGunAndSpectate
+if cam and not (type(spectateState)=='table' and spectateState.Spectate) then
+pcall(function() cam.CameraType=Enum.CameraType.Custom;cam.CameraSubject=ctrVisual.Proxy end)
+end
+end
+end)
+end)
+local params=RaycastParams.new()
+params.FilterType=Enum.RaycastFilterType.Exclude
+params.RespectCanCollide=true
+ctrVisual.Connection=__ookiiTamatamaState.FrameBus.Connect('Heartbeat','CounterVisual',function(dt)
+if not ctrVisual.Enabled or not __ookiiTamatamaState.IsCurrent() or Library.Unloaded then ctrVisualStop();return end
+local part=ctrVisual.Proxy
+local cam=ctrWorkspace.CurrentCamera
+if not part or not part.Parent or not cam then return end
+local free=Library.Toggles and Library.Toggles.OokiiFreeCameraEnabled
+local spectateState=__ookiiTamatamaState.NebulaGunAndSpectate
+if type(spectateState)=='table' and spectateState.Spectate then return end
+if not (free and free.Value) and cam.CameraSubject~=part then
+pcall(function() cam.CameraType=Enum.CameraType.Custom;cam.CameraSubject=part end)
+end
+local input=Vector3.zero
+local controls=ctrVisualControls()
+if controls then
+local ok,move=pcall(function() return controls:GetMoveVector() end)
+if ok and typeof(move)=='Vector3' then input=move end
+end
+local uis=game:GetService('UserInputService')
+if not uis.TouchEnabled and input.Magnitude<0.02 then
+local x,z=0,0
+if uis:IsKeyDown(Enum.KeyCode.A) then x-=1 end
+if uis:IsKeyDown(Enum.KeyCode.D) then x+=1 end
+if uis:IsKeyDown(Enum.KeyCode.W) then z-=1 end
+if uis:IsKeyDown(Enum.KeyCode.S) then z+=1 end
+input=Vector3.new(x,0,z)
+end
+local look=cam.CFrame.LookVector
+local right=cam.CFrame.RightVector
+local f=Vector3.new(look.X,0,look.Z)
+local r=Vector3.new(right.X,0,right.Z)
+if f.Magnitude<0.01 then f=Vector3.new(0,0,-1) end
+if r.Magnitude<0.01 then r=Vector3.new(1,0,0) end
+local direction=r.Unit*input.X-f.Unit*input.Z
+if direction.Magnitude>1 then direction=direction.Unit end
+dt=math.clamp(tonumber(dt) or 0,0,0.06)
+local old=ctrVisual.Position or part.Position
+local speed=math.clamp(tonumber(ctr.SavedWalkSpeed) or 16,8,35)
+local flat=old+direction*speed*dt
+params.FilterDescendantsInstances={ctrLocal.Character,part}
+local ground=ctrWorkspace:Raycast(flat+Vector3.new(0,5,0),Vector3.new(0,-24,0),params)
+local groundY=ground and ground.Normal.Y>0.45 and ground.Position.Y+2.8 or nil
+local standing=groundY and old.Y-groundY<0.6 and old.Y-groundY>-0.7
+if standing and ctrVisual.VerticalSpeed<=0 then ctrVisual.VerticalSpeed=0 end
+if ctrVisual.JumpRequested and standing then ctrVisual.VerticalSpeed=38 end
+ctrVisual.JumpRequested=false
+ctrVisual.VerticalSpeed=math.max(-70,ctrVisual.VerticalSpeed-110*dt)
+local y=old.Y+ctrVisual.VerticalSpeed*dt
+if groundY and y<=groundY then y=groundY;ctrVisual.VerticalSpeed=0 end
+local nextPos=Vector3.new(flat.X,y,flat.Z)
+ctrVisual.Position=nextPos
+part.CFrame=CFrame.new(nextPos)
+end)
+end
+ctr.AimLock={
+Enabled=false,Target=nil,Bound=false,SelectedUserId=nil,
+PlayerLabels={},UserLabels={},ListConnections={},Refreshing=false,
+RenderName='OokiiTamatama_CounterAimLock'
+}
+function ctr.AimLock:Valid(player)
+if not player or player==ctrLocal or player.Parent~=ctrPlayers then return nil end
+local character=player.Character
+local humanoid=character and character:FindFirstChildOfClass('Humanoid')
+local head=character and character:FindFirstChild('Head')
+if not humanoid or humanoid.Health<=0 or not head or not head:IsA('BasePart') then return nil end
+local localTeam=ctrLocal:GetAttribute('TeamID')
+local theirTeam=player:GetAttribute('TeamID')
+if localTeam~=nil and theirTeam~=nil then
+if localTeam==theirTeam then return nil end
+elseif ctrLocal.Team and player.Team and ctrLocal.Team==player.Team then
+return nil
+end
+return head
+end
+function ctr.AimLock:Acquire(camera)
+if self.SelectedUserId then
+local selected=ctrPlayers:GetPlayerByUserId(self.SelectedUserId)
+local head=self:Valid(selected)
+self.Target=head and selected or nil
+return self.Target,head
+end
+local current=self.Target
+local currentHead=self:Valid(current)
+if currentHead then return current,currentHead end
+local bestPlayer,bestHead=nil,nil
+local bestScore=math.huge
+local viewport=camera and camera.ViewportSize or Vector2.new(1920,1080)
+local center=viewport*.5
+local cameraPosition=camera and camera.CFrame.Position or Vector3.zero
+for _,player in ipairs(__ookiiTamatamaState.PlayerCache.Get()) do
+local head=self:Valid(player)
+if head then
+local score
+if camera then
+local point,onScreen=camera:WorldToViewportPoint(head.Position)
+if onScreen and point.Z>0 then
+score=(Vector2.new(point.X,point.Y)-center).Magnitude
+else
+score=100000+(head.Position-cameraPosition).Magnitude
+end
+else
+score=(head.Position-cameraPosition).Magnitude
+end
+if score<bestScore then
+bestScore=score
+bestPlayer=player
+bestHead=head
+end
+end
+end
+self.Target=bestPlayer
+return bestPlayer,bestHead
+end
+function ctr.AimLock:Step()
+if not self.Enabled or Library.Unloaded or not __ookiiTamatamaState.IsCurrent() then return end
+local camera=ctrWorkspace.CurrentCamera
+if not camera then return end
+local player,head=self:Acquire(camera)
+if not player or not head then return end
+local cameraPosition=camera.CFrame.Position
+if (head.Position-cameraPosition).Magnitude<0.05 then return end
+pcall(function()
+camera.CFrame=CFrame.lookAt(cameraPosition,head.Position,Vector3.yAxis)
+camera.Focus=CFrame.new(head.Position)
+end)
+end
+function ctr.AimLock:SetEnabled(value)
+value=value==true
+if self.Enabled==value then return end
+self.Enabled=value
+self.Target=nil
+if value then
+if not self.Bound then
+local ok=pcall(function()
+ctrRun:BindToRenderStep(self.RenderName,Enum.RenderPriority.Camera.Value+120,function()
+ctr.AimLock:Step()
+end)
+end)
+self.Bound=ok
+if not ok then
+self.Connection=ctrRun.RenderStepped:Connect(function() ctr.AimLock:Step() end)
+end
+end
+else
+if self.Bound then
+pcall(function() ctrRun:UnbindFromRenderStep(self.RenderName) end)
+self.Bound=false
+end
+if self.Connection then
+pcall(function() self.Connection:Disconnect() end)
+self.Connection=nil
+end
+end
+end
+
+    local function applyParam(field,value)
+        local number=tonumber(value)
+        if not number or ctr[field]==nil or type(ctr[field])~='number' then return end
+        -- Preserve a separate numeric profile for each Ookii Counter type.
+        local profile=ctrModeValues[ctr.Mode]
+        if profile and profile[field]~=nil then profile[field]=number end
+        ctr[field]=number
+        if ctr.Mode=='Solix Counter' and (field=='Depth' or field=='Radius') and ctr.Root then
+            pcall(ctrBuildStops,ctr.Root)
         end
     end
-    local function initialize(root,hum,char,now)
-        reset(false)
-        ctr.Active=true;ctr.Root=root;ctr.Character=char;ctr.Humanoid=hum
-        ctr.Home=root.Position;ctr.Started=now;ctr.UEState=2;ctr.UEStateAt=now
-        ctr.FlyPosition=root.Position;ctr.NextBoost=now
-        ctr.LastScatter=now;ctr.LastSwitch=now;ctr.OnTarget=false
-        ctr.SavedPlatform=hum.PlatformStand;ctr.SavedSpeed=hum.WalkSpeed;ctr.SavedRotate=hum.AutoRotate
-        if ctr.Mode=='Solix Counter' then buildStops(root) end
-    end
-    local function kiciaOrSolix(root,dt,now)
-        local cycle=math.max(ctr.CycleMs,5)/1000
-        local flying=(math.max(0,now-ctr.Started)%cycle)<math.min(ctr.FlyMs/1000,cycle*.95)
-        if now>=ctr.NextBoost then
-            if flying then ctr.FlyPosition+=Vector3.new(0,ctr.Boost,0) end
-            ctr.NextBoost=now+math.max(1,ctr.BoostMs)/1000
+    local function selectMode(name)
+        if not (name=='UE Counter' or name=='ue counter v67' or name=='Kicia Counter' or name=='Solix Counter') then return end
+        if ctr.Mode~=name then
+            ctrReset(false)
+            ctr.Mode=name
+            ctrApplyModeValues(name)
+            ctrSetStatus('switching to '..name)
         end
-        if flying then
-            local t=now-ctr.Started
-            ctr.FlyPosition+=Vector3.new(math.cos(t*ctr.ZigFreq)*ctr.ZigAmp*dt,ctr.FlySpeed*dt,0)
-            hold(root,ctr.FlyPosition,-math.pi/2)
+    end
+    local function setEnabled(value)
+        if value~=true then
+            ctrVisualStop()
+            ctr.AimLock:SetEnabled(false)
+        end
+        ctrSetEnabled(value==true,false)
+    end
+    local function setVisual(value)
+        if value==true then
+            if not ctr.Enabled then ctrSetEnabled(true,false) end
+            ctrVisualStart()
         else
-            local idx=math.floor((now-ctr.Started)/cycle)
-            if ctr.StopIndex~=idx or not ctr.StopPosition then
-                ctr.StopIndex=idx
-                if ctr.Mode=='Solix Counter' and #ctr.Stops>0 then
-                    local n=rng:NextInteger(1,#ctr.Stops)
-                    if n==ctr.LastStop and #ctr.Stops>1 then n=n%#ctr.Stops+1 end
-                    ctr.LastStop=n;ctr.StopPosition=ctr.Stops[n]
-                else
-                    ctr.StopPosition=ctr.Home-Vector3.new(0,ctr.Depth,0)
-                end
-            end
-            hold(root,ctr.StopPosition,math.pi/2)
+            ctrVisualStop()
         end
     end
-    local function ue(root,hum,now)
-        hum.PlatformStand=true;hum.WalkSpeed=0;hum.AutoRotate=false
-        local target,er=findTarget()
-        if target and now-ctr.Started>=ctr.LegitDelay then
-            if ctr.Target~=target then ctr.Target=target;ctr.OnTarget=false;ctr.LastSwitch=now-ctr.Gap end
-            if not ctr.OnTarget then
-                if now-ctr.LastSwitch>=ctr.Gap then ctr.OnTarget=true;ctr.LastSwitch=now end
-            elseif now-ctr.LastSwitch>=ctr.Stay then
-                ctr.OnTarget=false;ctr.LastSwitch=now;ctr.VoidAt=nil
-            end
-            if ctr.OnTarget and er.Parent then
-                local pos=er.Position
-                local vel=er.AssemblyLinearVelocity
-                if vel.Magnitude>.5 and vel.Magnitude<10000 then pos+=vel.Unit*ctr.Lead end
-                if pos.Y>workspace.FallenPartsDestroyHeight+8 then
-                    root.CFrame=CFrame.new(pos+Vector3.new(0,0,1),pos+er.CFrame.LookVector)*CFrame.Angles(-math.pi/2,0,0)
-                    root.AssemblyLinearVelocity=Vector3.zero
-                    return
-                end
-            end
-            if not ctr.VoidAt then
-                ctr.VoidAt=ctr.Home+Vector3.new(rng:NextNumber(-2500,2500),rng:NextNumber(500,1200),rng:NextNumber(-2500,2500))
-            end
-            hold(root,ctr.VoidAt,-math.pi/2)
-            return
-        end
-        ctr.Target=nil;ctr.OnTarget=false
-        if ctr.UEState==1 then
-            if now-ctr.UEStateAt>=15 then ctr.UEState=2;ctr.UEStateAt=now
-            else
-                root.AssemblyLinearVelocity=Vector3.new(0,ctr.VoidSpeed,0)
-                if now-ctr.LastScatter>=10 then
-                    ctr.LastScatter=now
-                    root.CFrame=CFrame.new(root.Position+Vector3.new(rng:NextNumber(-2500,2500),rng:NextNumber(500,1200),rng:NextNumber(-2500,2500)))*CFrame.Angles(-math.pi/2,0,0)
-                end
-            end
-        else
-            hold(root,root.Position-Vector3.new(0,500,0),-math.pi/2)
-            ctr.UEState=1;ctr.UEStateAt=now;ctr.LastScatter=now
-        end
+    local function setAimLock(value)
+        ctr.AimLock:SetEnabled(value==true)
     end
-    local function tick(dt)
-        if not ctr.Enabled then return end
-        if modesBusy() then
-            if ctr.Active then reset(false) end
-            return
-        end
-        local root,hum,char=rootAndHumanoid()
-        if not root then reset(false);return end
-        local now=os.clock()
-        if not ctr.Active or ctr.Root~=root or ctr.Character~=char then initialize(root,hum,char,now) end
-        dt=math.clamp(tonumber(dt) or 0,0,.10)
-        if ctr.Mode=='UE Counter' then ue(root,hum,now)
-        elseif ctr.Mode=='ue counter v67' then
-            if now-ctr.LastV67>=ctr.V67Cooldown then
-                ctr.LastV67=now
-                root.CFrame=CFrame.new(root.Position+Vector3.new(0,ctr.V67Distance,0))
-            end
-        else kiciaOrSolix(root,dt,now) end
-    end
-    local function setEnabled(v)
-        v=v==true
-        if ctr.Enabled==v then return end
-        ctr.Enabled=v;ctr.Generation+=1
-        if not v then
-            if ctr.Connection then ctr.Connection:Disconnect();ctr.Connection=nil end
-            if ctr.Respawn then ctr.Respawn:Disconnect();ctr.Respawn=nil end
-            reset(true)
-        else
-            ctr.Connection=run.Heartbeat:Connect(function(dt)
-                local ok,err=pcall(tick,dt)
-                if not ok and os.clock()-ctr.LastError>2 then
-                    ctr.LastError=os.clock();warn('[Mod Counter] '..tostring(err))
-                end
-            end)
-            ctr.Respawn=localPlayer.CharacterAdded:Connect(function() reset(false) end)
-        end
-    end
+    env.__MOD_COUNTER_V85_VISUAL=setVisual
+    env.__MOD_COUNTER_V85_AIMLOCK=setAimLock
     env.__MOD_COUNTER_V78_SET=setEnabled
-    env.__MOD_COUNTER_V78_MODE=function(v)
-        if type(v)~='string' then return end
-        if v~='UE Counter' and v~='ue counter v67' and v~='Kicia Counter' and v~='Solix Counter' then return end
-        if ctr.Mode~=v then reset(false);ctr.Mode=v end
-    end
-    env.__MOD_COUNTER_V78_PARAM=function(field,value)
-        if ctr[field]~=nil and type(ctr[field])=='number' then
-            ctr[field]=tonumber(value) or ctr[field]
-            if (field=='Radius' or field=='Depth') and ctr.Active and ctr.Mode=='Solix Counter' and ctr.Root then
-                pcall(buildStops,ctr.Root)
-            end
+    env.__MOD_COUNTER_V78_MODE=selectMode
+    env.__MOD_COUNTER_V78_PARAM=applyParam
+    local toggles=rawget(env,'Toggles')
+    local options=rawget(env,'Options')
+    if type(options)=='table' then
+        if options.mod_v78_counter_mode then selectMode(options.mod_v78_counter_mode.Value) end
+        local parameters={
+            mod_v78_ctr_v67_cooldown='V67Cooldown',mod_v78_ctr_v67_distance='V67Distance',
+            mod_v78_ctr_cycle='CycleMs',mod_v78_ctr_fly_window='FlyMs',
+            mod_v78_ctr_boost='Boost',mod_v78_ctr_boost_interval='BoostMs',
+            mod_v78_ctr_fly_speed='FlySpeed',mod_v78_ctr_zig='ZigAmp',
+            mod_v78_ctr_frequency='ZigFreq',mod_v78_ctr_depth='Depth',
+            mod_v78_ctr_radius='Radius',
+            mod_v85_solix_cycle='CycleMs',mod_v85_solix_flywindow='FlyMs',
+            mod_v85_solix_boost='Boost',mod_v85_solix_boostms='BoostMs',
+            mod_v85_solix_flyspeed='FlySpeed',mod_v85_solix_zig='ZigAmp',
+            mod_v85_solix_zigfreq='ZigFreq',mod_v85_solix_depth='Depth',
+            mod_v78_ctr_void_speed='VoidSpeed',
+            mod_v78_ctr_stay='Stay',mod_v78_ctr_gap='Gap',mod_v78_ctr_lead='Lead',
+            mod_v78_ctr_arm_delay='LegitDelay',mod_v78_ctr_range='TargetRange'
+        }
+        for id,field in pairs(parameters) do
+            local mode=ctr.Mode
+            local match=(id:find('mod_v85_solix_',1,true) and mode=='Solix Counter')
+                or (id:find('mod_v78_ctr_v67_',1,true) and mode=='ue counter v67')
+                or (id:find('mod_v78_ctr_',1,true) and not id:find('mod_v78_ctr_v67_',1,true)
+                    and (mode=='Kicia Counter' or mode=='UE Counter'))
+                or id=='mod_v78_ctr_radius' and mode=='Solix Counter'
+            if match and options[id] then applyParam(field,options[id].Value) end
         end
+    end
+    if type(toggles)=='table' then
+        if toggles.mod_v85_counter_visual and toggles.mod_v85_counter_visual.Value==true then setVisual(true) end
+        if toggles.mod_v85_counter_aimlock and toggles.mod_v85_counter_aimlock.Value==true then setAimLock(true) end
+    end
+    if type(toggles)=='table' and toggles.mod_v78_counter_enabled and toggles.mod_v78_counter_enabled.Value==true then
+        local mode=type(options)=='table' and options.mod_v82_counter_key_mode
+        if not mode or mode.Value~='Hold' then setEnabled(true) end
+    end
+    if library and typeof(library.ScreenGui)=='Instance' then
+        library.ScreenGui.Destroying:Connect(function()
+            active=false
+            ctrVisualStop()
+            ctr.AimLock:SetEnabled(false)
+            ctrSetEnabled(false,false)
+            rawset(env,'__MOD_COUNTER_V85_VISUAL',nil)
+            rawset(env,'__MOD_COUNTER_V85_AIMLOCK',nil)
+            if rawget(env,'__MOD_COUNTER_V78_SET')==setEnabled then
+                rawset(env,'__MOD_COUNTER_V78_SET',nil)
+                rawset(env,'__MOD_COUNTER_V78_MODE',nil)
+                rawset(env,'__MOD_COUNTER_V78_PARAM',nil)
+            end
+        end)
     end
 end
 
+-- v84: source-style Ookii Tamatama knife backstab, independent of the VM's Always Backstab.
+-- Attack hooks, short attack window, repeated facing updates and the live PreRender pass
+-- mirror the mechanisms in Anal_Kill's OokiiAlwaysBackstab. No movement teleport is used.
+local function __modV83KnifeBackstabRuntime()
+    local env=(getgenv and getgenv()) or _G
+    local old=rawget(env,'__MOD_V83_KNIFE_RUNTIME')
+    if type(old)=='table' and type(old.Stop)=='function' then pcall(old.Stop) end
+    local Players=game:GetService('Players')
+    local ReplicatedStorage=game:GetService('ReplicatedStorage')
+    local RunService=game:GetService('RunService')
+    local lp=Players.LocalPlayer
+    local rt={Alive=true,Utility=nil,Remote=nil,Fighter=nil,Hooks={},Threads=setmetatable({},{__mode='k'}),
+        LastInstall=0,LastSend=0,LastScan=0,Target=nil,Token=0,BackstabUntil=0,Range=22,AttackThreads=setmetatable({},{__mode='k'}),CameraHook=nil,CFHook=nil}
+    env.__MOD_V83_KNIFE_RUNTIME=rt
+    local function enabled()
+        if not rt.Alive or rawget(env,'__MOD_V83_KNIFE_BACKSTAB')~=true then return false end
+        local mode=rawget(env,'__MOD_ACTIVE_MODE')
+        if mode=='god' or mode=='bait' then return false end
+        local toggles=rawget(env,'Toggles')
+        if type(toggles)=='table' then
+            local rage=toggles.ragebot_enabled
+            if rage and rage.Value==true then return false end
+        end
+        return true
+    end
+    local function knifeItem(item)
+        local name=tostring(item and item.Name or ''):lower()
+        return name:find('knife',1,true)~=nil or name:find('dagger',1,true)~=nil or name:find('shiv',1,true)~=nil
+    end
+    local function equippedKnife()
+        local fighter=rt.Fighter and rt.Fighter.LocalFighter
+        local item=fighter and fighter.EquippedItem
+        if item then return knifeItem(item) end
+        local character=lp and lp.Character
+        local tool=character and character:FindFirstChildOfClass('Tool')
+        return tool and knifeItem(tool) or false
+    end
+    local function valid(part)
+        if not part or not part.Parent or not part:IsDescendantOf(workspace) then return false end
+        local h=part.Parent:FindFirstChildOfClass('Humanoid')
+        local character=lp and lp.Character
+        local own=character and character:FindFirstChild('HumanoidRootPart')
+        return h and h.Health>0 and own and (own.Position-part.Position).Magnitude<=rt.Range+2
+    end
+    local function choose()
+        local character=lp and lp.Character
+        local ownRoot=character and character:FindFirstChild('HumanoidRootPart')
+        if not ownRoot then return nil end
+        local origin=ownRoot.Position
+        local eye=origin+Vector3.new(0,1.4,0)
+        local nearest,bestScore=nil,math.huge
+        local function consider(model)
+            if not model or model==character then return end
+            local hum=model:FindFirstChildOfClass('Humanoid')
+            local root=model:FindFirstChild('HumanoidRootPart') or model.PrimaryPart
+            if not hum or hum.Health<=0 or not root or not root:IsA('BasePart') then return end
+            local dist=(root.Position-origin).Magnitude
+            if dist>rt.Range then return end
+            local params=RaycastParams.new()
+            params.FilterType=Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances={character}
+            params.IgnoreWater=true
+            params.RespectCanCollide=false
+            local delta=root.Position+Vector3.new(0,.5,0)-eye
+            local ok,hit=pcall(workspace.Raycast,workspace,eye,delta,params)
+            if ok and hit and not hit.Instance:IsDescendantOf(model) then return end
+            if dist<bestScore then nearest,bestScore=root,dist end
+        end
+        for _,p in ipairs(Players:GetPlayers()) do
+            if p~=lp then
+                local teamA=lp:GetAttribute('TeamID')
+                local teamB=p:GetAttribute('TeamID')
+                if (teamA==nil or teamB==nil or teamA~=teamB)
+                    and not (lp.Team and p.Team and lp.Team==p.Team) then
+                    consider(p.Character)
+                end
+            end
+        end
+        local entities=workspace:FindFirstChild('ShootingRangeEntities')
+        if entities then
+            for _,model in ipairs(entities:GetChildren()) do
+                if model:IsA('Model') and (model.Name=='Dummy' or model.Name=='DPS Dummy') then
+                    consider(model)
+                end
+            end
+        end
+        return nearest
+    end
+    local function backstabYaw(part)
+        if not part or not part:IsA('BasePart') then return nil end
+        local velocity=part.AssemblyLinearVelocity
+        local horizontal=Vector3.new(velocity.X,0,velocity.Z).Magnitude
+        local lead=math.clamp(.025+horizontal*.0014,.025,.075)
+        local angular=part.AssemblyAngularVelocity
+        local look=(part.CFrame*CFrame.Angles(0,math.clamp(angular.Y*lead,-.42,.42),0)).LookVector
+        return math.atan2(look.X,look.Z)+math.pi
+    end
+    local function sendFacing(part)
+        if not enabled() or not equippedKnife() or not valid(part) or not rt.Utility or not rt.Remote then return end
+        local yaw=backstabYaw(part)
+        if not yaw then return end
+        local ok,encoded=pcall(rt.Utility.EncodeCameraRotation,rt.Utility,Vector2.new(0,yaw),true)
+        if ok and encoded~=nil then pcall(function() rt.Remote:FireServer(encoded,nil) end) end
+    end
+    -- Ookii's original attacks also rewrite the two utility encoders during
+    -- active melee calls. Direct camera remote updates alone are not equivalent.
+    local function attachEncoders()
+        local util=rt.Utility
+        if type(util)~='table' then return end
+        if not rt.CameraHook and type(util.EncodeCameraRotation)=='function' then
+            local original=util.EncodeCameraRotation
+            local wrapper=function(self,vec,keepDirection)
+                if keepDirection==true then return original(self,vec) end
+                local thread=coroutine.running()
+                local target=thread and rt.AttackThreads[thread]
+                if enabled() and target and valid(target) then
+                    local yaw=backstabYaw(target)
+                    if yaw then
+                        local ok,encoded=pcall(original,self,Vector2.new(0,yaw))
+                        if ok and encoded~=nil then return encoded end
+                    end
+                end
+                return original(self,vec)
+            end
+            if pcall(function() util.EncodeCameraRotation=wrapper end) and util.EncodeCameraRotation==wrapper then
+                rt.CameraHook={Original=original,Wrapper=wrapper,Module=util}
+            end
+        end
+        if not rt.CFHook and type(util.EncodeCFrame)=='function' then
+            local original=util.EncodeCFrame
+            local wrapper=function(self,cf)
+                local thread=coroutine.running()
+                local target=thread and rt.AttackThreads[thread]
+                if enabled() and target and valid(target) then
+                    local velocity=target.AssemblyLinearVelocity
+                    local lead=math.clamp(.025+Vector3.new(velocity.X,0,velocity.Z).Magnitude*.0014,.025,.075)
+                    local v=Vector3.new(velocity.X,math.clamp(velocity.Y,-16,16),velocity.Z)
+                    local replacement=CFrame.new(target.Position+v*lead)*CFrame.Angles(-math.pi/2,0,0)
+                    local ok,encoded=pcall(original,self,replacement)
+                    if ok and encoded~=nil then return encoded end
+                end
+                return original(self,cf)
+            end
+            if pcall(function() util.EncodeCFrame=wrapper end) and util.EncodeCFrame==wrapper then
+                rt.CFHook={Original=original,Wrapper=wrapper,Module=util}
+            end
+        end
+    end
+    local methods={'StartShooting','StartAiming','StartSecondaryShooting','StartSecondaryAttack',
+        'StartAlternateAttack','StartPrimaryShooting','StartPrimaryAttack'}
+    local function moduleAt(folder,name)
+        local inst=folder and folder:FindFirstChild(name)
+        if not inst or not inst:IsA('ModuleScript') then return nil end
+        local ok,value=pcall(require,inst)
+        return ok and type(value)=='table' and value or nil
+    end
+    local function attach(module,method,ownOnly)
+        if type(module)~='table' then return end
+        if ownOnly and type(rawget(module,method))~='function' then return end
+        for _,hook in ipairs(rt.Hooks) do
+            if hook.Module==module and hook.Method==method then return end
+        end
+        local original=module[method]
+        if type(original)~='function' then return end
+        local wrapper=function(self,...)
+            if enabled() and knifeItem(self) and equippedKnife() then
+                local target=choose()
+                if target then
+                    rt.Token+=1
+                    local token=rt.Token
+                    local info=self.Info
+                    local delay=type(info)=='table' and tonumber(info.AttackDelay) or .3
+                    local duration=math.clamp((delay or .3)+.25,.35,.9)
+                    rt.Target=target
+                    rt.BackstabUntil=os.clock()+duration
+                    -- Ookii source sends facing three times at attack start and then follows
+                    -- the swing for the weapon's attack-delay window.
+                    sendFacing(target);sendFacing(target);sendFacing(target)
+                    task.delay(.018,function() if rt.Alive and rt.Token==token then sendFacing(target) end end)
+                    task.delay(.045,function() if rt.Alive and rt.Token==token then sendFacing(target) end end)
+                    task.spawn(function()
+                        local deadline=os.clock()+duration
+                        while rt.Alive and rt.Token==token and enabled() and os.clock()<deadline do
+                            if not valid(target) then break end
+                            sendFacing(target)
+                            task.wait(.02)
+                        end
+                    end)
+                end
+            end
+            local thread=coroutine.running()
+            local previous=thread and rt.AttackThreads[thread]
+            if thread and enabled() and knifeItem(self) then rt.AttackThreads[thread]=rt.Target end
+            local packed=table.pack(pcall(original,self,...))
+            if thread then rt.AttackThreads[thread]=previous end
+            if not packed[1] then error(packed[2],0) end
+            return table.unpack(packed,2,packed.n)
+        end
+        if pcall(function() module[method]=wrapper end) and module[method]==wrapper then
+            rt.Hooks[#rt.Hooks+1]={Module=module,Method=method,Original=original,Wrapper=wrapper}
+        end
+    end
+    local function install()
+        rt.LastInstall=os.clock()
+        local scripts=lp and lp:FindFirstChild('PlayerScripts')
+        local controllers=scripts and scripts:FindFirstChild('Controllers')
+        local shared=ReplicatedStorage:FindFirstChild('Modules')
+        rt.Utility=rt.Utility or moduleAt(shared,'Utility')
+        if rt.Utility then attachEncoders() end
+        rt.Fighter=rt.Fighter or moduleAt(controllers,'FighterController')
+        local remotes=ReplicatedStorage:FindFirstChild('Remotes')
+        local replication=remotes and remotes:FindFirstChild('Replication')
+        local fighter=replication and replication:FindFirstChild('Fighter')
+        local remote=fighter and fighter:FindFirstChild('UpdateCameraRotation')
+        if remote and (remote:IsA('RemoteEvent') or remote:IsA('UnreliableRemoteEvent')) then rt.Remote=remote end
+        local modules=scripts and scripts:FindFirstChild('Modules')
+        local types=modules and modules:FindFirstChild('ItemTypes')
+        local items=modules and modules:FindFirstChild('Items')
+        local melee=moduleAt(types,'Melee') or moduleAt(types,'Knife')
+        for _,m in ipairs(methods) do attach(melee,m,false) end
+        for _,name in ipairs({'Knife','Chainsaw','Katana','Scythe','Battle Axe','Riot Shield',
+            'Daggers','Maul','Spear','Gunblade'}) do
+            local item=moduleAt(items,name)
+            if item and item~=melee then for _,m in ipairs(methods) do attach(item,m,true) end end
+        end
+    end
+    local renderSignal=RunService.PreRender or RunService.RenderStepped
+    rt.Render=renderSignal:Connect(function()
+        if not enabled() or not equippedKnife() then return end
+        local now=os.clock()
+        if now>=rt.LastScan then
+            rt.LastScan=now+.035
+            if not valid(rt.Target) then rt.Target=choose() end
+        end
+        if valid(rt.Target) and now>=rt.LastSend+.035 then
+            rt.LastSend=now
+            rt.BackstabUntil=now+.18
+            sendFacing(rt.Target)
+        end
+    end)
+    task.spawn(function()
+        while rt.Alive do
+            if enabled() then pcall(install) end
+            task.wait(1)
+        end
+    end)
+    function rt.Stop()
+        if not rt.Alive then return end
+        rt.Alive=false;rt.Token+=1;rt.Target=nil
+        if rt.Render then rt.Render:Disconnect();rt.Render=nil end
+        for _,h in ipairs(rt.Hooks) do
+            if h.Module[h.Method]==h.Wrapper then pcall(function() h.Module[h.Method]=h.Original end) end
+        end
+        table.clear(rt.Hooks)
+        for _,spec in ipairs({{'EncodeCameraRotation',rt.CameraHook},{'EncodeCFrame',rt.CFHook}}) do
+            local name,h=spec[1],spec[2]
+            if h and h.Module[name]==h.Wrapper then
+                pcall(function() h.Module[name]=h.Original end)
+            end
+        end
+        table.clear(rt.AttackThreads)
+        if rawget(env,'__MOD_V83_KNIFE_RUNTIME')==rt then env.__MOD_V83_KNIFE_RUNTIME=nil end
+    end
+    local lib=rawget(env,'Library')
+    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
+        lib.ScreenGui.Destroying:Connect(function() rt.Stop() end)
+    end
+end
+
+-- v84: touch controls for the *regular* Fly toggle. Mobile Fly is not touched.
+local function __modV84NormalTouchFly()
+    local env=(getgenv and getgenv()) or _G
+    local Players=game:GetService('Players')
+    local RunService=game:GetService('RunService')
+    local UIS=game:GetService('UserInputService')
+    if not UIS.TouchEnabled or UIS.KeyboardEnabled then return end
+    local player=Players.LocalPlayer
+    local rt={Active=false,Velocity=nil,Gyro=nil,Humanoid=nil,Root=nil,Connections={},Moving=nil}
+    local controls=nil
+    local function stop()
+        if rt.Moving then rt.Moving:Disconnect();rt.Moving=nil end
+        if rt.Velocity then rt.Velocity:Destroy();rt.Velocity=nil end
+        if rt.Gyro then rt.Gyro:Destroy();rt.Gyro=nil end
+        if rt.Humanoid and rt.Humanoid.Parent then rt.Humanoid.PlatformStand=false end
+        rt.Root=nil;rt.Humanoid=nil
+    end
+    local function start()
+        stop()
+        if not rt.Active then return end
+        local c=player.Character
+        local root=c and c:FindFirstChild('HumanoidRootPart')
+        local hum=c and c:FindFirstChildOfClass('Humanoid')
+        if not root or not hum then return end
+        rt.Root=root;rt.Humanoid=hum
+        if not controls then
+            pcall(function()
+                local scripts=player:FindFirstChild('PlayerScripts')
+                local playerModule=scripts and scripts:FindFirstChild('PlayerModule')
+                if playerModule then controls=require(playerModule):GetControls() end
+            end)
+        end
+        local vel=Instance.new('BodyVelocity')
+        vel.Name='YokaiNormalFlyTouchVelocity'
+        vel.MaxForce=Vector3.new(math.huge,math.huge,math.huge)
+        vel.Velocity=Vector3.zero
+        vel.Parent=root
+        rt.Velocity=vel
+        local gyro=Instance.new('BodyGyro')
+        gyro.Name='YokaiNormalFlyTouchGyro'
+        gyro.MaxTorque=Vector3.new(math.huge,math.huge,math.huge)
+        gyro.P=90000;gyro.CFrame=root.CFrame;gyro.Parent=root;rt.Gyro=gyro
+        -- Leave the thumbstick controls running. GetMoveVector is sampled before the
+        -- character's movement can be canceled by a physics constraint.
+        hum.PlatformStand=false
+        rt.Moving=RunService.RenderStepped:Connect(function()
+            if not rt.Active or not rt.Root or not rt.Root.Parent then return end
+            local camera=workspace.CurrentCamera
+            if not camera or not rt.Velocity or not rt.Gyro then return end
+            local stick=Vector3.zero
+            if controls then
+                local ok,value=pcall(function() return controls:GetMoveVector() end)
+                if ok and typeof(value)=='Vector3' then stick=value end
+            end
+            if stick.Magnitude<.025 and hum.MoveDirection.Magnitude>.025 then
+                local f=camera.CFrame.LookVector
+                local r=camera.CFrame.RightVector
+                local horizontal=Vector3.new(f.X,0,f.Z)
+                local right=Vector3.new(r.X,0,r.Z)
+                if horizontal.Magnitude>.01 and right.Magnitude>.01 then
+                    local direction=hum.MoveDirection
+                    stick=Vector3.new(direction:Dot(right.Unit),0,-direction:Dot(horizontal.Unit))
+                end
+            end
+            -- Camera-relative joystick includes ascent and descent when looking up/down.
+            local direction=camera.CFrame.RightVector*stick.X - camera.CFrame.LookVector*stick.Z
+            -- The native jump button acts as an additional ascend input.
+            if hum.Jump then direction+=Vector3.yAxis end
+            local options=rawget(env,'Options')
+            local speedOption=type(options)=='table' and options.movement_flyvalue
+            local speed=math.clamp(tonumber(speedOption and speedOption.Value) or 50,1,500)
+            rt.Velocity.Velocity=direction.Magnitude>.025 and direction.Unit*speed or Vector3.zero
+            rt.Gyro.CFrame=camera.CFrame
+        end)
+    end
+    local function set(value)
+        value=value==true
+        if rt.Active==value then return end
+        rt.Active=value
+        if value then
+            local toggles=rawget(env,'Toggles')
+            local mobile=type(toggles)=='table' and toggles.movement_mobile_fly
+            if mobile and mobile.Value==true and type(mobile.SetValue)=='function' then mobile:SetValue(false) end
+            start()
+        else stop() end
+    end
+    rawset(env,'__MOD_V84_TOUCH_NORMAL_FLY_SET',set)
+    rt.Connections[#rt.Connections+1]=player.CharacterAdded:Connect(function()
+        stop()
+        if rt.Active then task.delay(.25,function() if rt.Active then start() end end) end
+    end)
+    local lib=rawget(env,'Library')
+    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
+        rt.Connections[#rt.Connections+1]=lib.ScreenGui.Destroying:Connect(function()
+            rt.Active=false;stop()
+            for _,c in ipairs(rt.Connections) do if c.Connected then c:Disconnect() end end
+            if rawget(env,'__MOD_V84_TOUCH_NORMAL_FLY_SET')==set then rawset(env,'__MOD_V84_TOUCH_NORMAL_FLY_SET',nil) end
+        end)
+    end
+    local toggles=rawget(env,'Toggles')
+    local normal=type(toggles)=='table' and toggles.movement_fly
+    if normal and normal.Value==true then set(true) end
+end
+
 local result = runApplication()
+-- Bind the reference God Mode cleanup after the native library is available.
+do
+    local e=(getgenv and getgenv()) or _G
+    local lib=rawget(e,'Library')
+    local cleanup=rawget(e,'__MOD_GOD_CONTROLLER_CLEANUP')
+    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' and type(cleanup)=='function' then
+        lib.ScreenGui.Destroying:Connect(function()
+            cleanup()
+            if e.__MOD_GOD_CONTROLLER_CLEANUP==cleanup then e.__MOD_GOD_CONTROLLER_CLEANUP=nil end
+        end)
+    end
+end
+-- v85 original-source counter core and full knife attack encoder path.
+local __v85_counter_ok,__v85_counter_err=pcall(__modV85OriginalCounterRuntime)
+if not __v85_counter_ok then warn('[Ookii Counter Core] '..tostring(__v85_counter_err)) end
+local __v85_knife_ok,__v85_knife_err=pcall(__modV83KnifeBackstabRuntime)
+if not __v85_knife_ok then warn('[Ookii Knife Core] '..tostring(__v85_knife_err)) end
+local __v84_fly_ok,__v84_fly_err=pcall(__modV84NormalTouchFly)
+if not __v84_fly_ok then warn('[Touch Normal Fly] '..tostring(__v84_fly_err)) end
 __modV62BootPhase('runApplication: complete')
 -- v72: ensure the menu stays closed after automatic resume even when a UI
 -- path bypasses the initial Toggle(). Never destroy the library or its controls:
@@ -497848,6 +499124,1636 @@ local __mobile_ok, __mobile_err = pcall(__yokai_install_mobile_fly)
 if not __mobile_ok then warn("[Mobile Fly] Setup failed:", __mobile_err) end
 local __fire_ok, __fire_err = pcall(__yokai_install_native_firerate)
 if not __fire_ok then warn('[Yokai Fire Rate] Install failed:', __fire_err) end
+-- v86: six-face lighting preset and client-local Avatar Spoofer.
+do
+    local e=(getgenv and getgenv()) or _G
+    local Lighting=game:GetService('Lighting')
+    local RunService=game:GetService('RunService')
+    local Players=game:GetService('Players')
+    local me=Players.LocalPlayer
+    local faces={
+        SkyboxBk='18703245834', SkyboxDn='18703243349',
+        SkyboxFt='18703240532', SkyboxLf='18703237556',
+        SkyboxRt='18703235430', SkyboxUp='18703232671',
+    }
+    local function activeSky()
+        local options=rawget(e,'Options')
+        local toggles=rawget(e,'Toggles')
+        local t=type(toggles)=='table' and toggles.skybox_enabled
+        local p=type(options)=='table' and options.skybox_value
+        local value=p and p.Value
+        if type(value)=='table' then value=value[1] end
+        return t and t.Value==true and value=='LightingController'
+    end
+    local function applySky()
+        if not activeSky() then return end
+        local sky=Lighting:FindFirstChildOfClass('Sky')
+        if not sky then sky=Instance.new('Sky');sky.Name='LightingController';sky.Parent=Lighting end
+        for field,id in pairs(faces) do
+            local value='rbxassetid://'..id
+            if sky[field]~=value then sky[field]=value end
+        end
+    end
+    e.__MOD_V86_SKY_SET=function(v)
+        if v=='LightingController' then task.defer(applySky) end
+    end
+    local skyWatch=true
+    task.spawn(function()
+        while skyWatch do
+            pcall(applySky)
+            task.wait(0.7)
+        end
+    end)
+    -- v87: source-faithful avatar and in-game HUD identity patcher (win-streak modification removed).
+    local a={Wanted=false,Enabled=false,UserId=nil,Stopped=false,Run=0}
+    local function clearConnection(name)
+        local c=e[name]
+        if c then pcall(function() c:Disconnect() end) end
+        e[name]=nil
+    end
+    local function clearList(name)
+        local list=e[name]
+        if type(list)=='table' then
+            for _,c in ipairs(list) do pcall(function() c:Disconnect() end) end
+        end
+        e[name]={}
+    end
+    local function restoreAvatar()
+        e._SpooferIdentity=nil
+        e._SpooferRefreshExistingUI=nil
+        for _,key in ipairs({'_SpooferOnlyRenderConnection','_SpooferOnlyHeartbeatConnection',
+            '_SpooferOnlyCharacterConnection','_SpooferAppearanceLoadedConnection'}) do clearConnection(key) end
+        for _,key in ipairs({'_SpooferOnlyUIConnections','_SpooferOnlyObjectConnections',
+            '_SpooferOnlyCharacterUIConnections','_SpooferOnlyStreakConnections'}) do clearList(key) end
+        for obj,old in pairs(e._SpooferOriginalImages or {}) do
+            pcall(function() if obj.Parent then obj.Image=old end end)
+        end
+        for obj,old in pairs(e._SpooferOriginalTexts or {}) do
+            pcall(function() if obj.Parent then obj.Text=old end end)
+        end
+        e._SpooferOriginalImages=setmetatable({},{__mode='k'})
+        e._SpooferOriginalTexts=setmetatable({},{__mode='k'})
+        if me and me.Character then
+            pcall(function()
+                local h=me.Character:FindFirstChildOfClass('Humanoid')
+                if h then
+                    local d=Players:GetHumanoidDescriptionFromUserId(e._SpooferRealUserId or me.UserId)
+                    if d then h:ApplyDescriptionReset(d);d:Destroy() end
+                end
+            end)
+        end
+        if me then
+            pcall(function() me.CharacterAppearanceId=e._SpooferRealUserId or me.UserId end)
+            pcall(function() me.DisplayName=e._SpooferRealDisplayName or me.DisplayName end)
+            pcall(function() me.Name=e._SpooferRealName or me.Name end)
+        end
+    end
+    local function __modV87StartOriginal(avatarUserId)
+    local Players = game:GetService("Players")
+    local UserService = game:GetService("UserService")
+    local CoreGui = game:GetService("CoreGui")
+    
+    local LocalPlayer = Players.LocalPlayer
+    if not LocalPlayer then
+        LocalPlayer = Players.PlayerAdded:Wait()
+    end
+    
+    local victim = avatarUserId
+    local helper = ""
+    
+    local env = getgenv()
+    
+    local function disconnect(connection)
+        if connection then
+            pcall(function()
+                connection:Disconnect()
+            end)
+        end
+    end
+    
+    disconnect(env._SpooferOnlyRenderConnection)
+    disconnect(env._SpooferOnlyHeartbeatConnection)
+    disconnect(env._SpooferOnlyCharacterConnection)
+    disconnect(env._SpooferAppearanceLoadedConnection)
+    
+    env._SpooferOnlyRenderConnection = nil
+    env._SpooferOnlyHeartbeatConnection = nil
+    env._SpooferOnlyCharacterConnection = nil
+    env._SpooferAppearanceLoadedConnection = nil
+    
+    if type(env._SpooferOnlyUIConnections) == "table" then
+        for _, connection in ipairs(env._SpooferOnlyUIConnections) do
+            disconnect(connection)
+        end
+    end
+    
+    if type(env._SpooferOnlyObjectConnections) == "table" then
+        for _, connection in ipairs(env._SpooferOnlyObjectConnections) do
+            disconnect(connection)
+        end
+    end
+    
+    if type(env._SpooferOnlyCharacterUIConnections) == "table" then
+        for _, connection in ipairs(env._SpooferOnlyCharacterUIConnections) do
+            disconnect(connection)
+        end
+    end
+    
+    env._SpooferOnlyUIConnections = {}
+    env._SpooferOnlyObjectConnections = {}
+    env._SpooferOnlyCharacterUIConnections = {}
+    
+    if type(env._SpooferOnlyStreakConnections) == "table" then
+        for _, connection in ipairs(env._SpooferOnlyStreakConnections) do
+            disconnect(connection)
+        end
+    end
+    env._SpooferOnlyStreakConnections = {}
+    
+    local realUserId = tonumber(env._SpooferRealUserId)
+    local realName = env._SpooferRealName
+    local realDisplayName = env._SpooferRealDisplayName
+    
+    if not realUserId or realUserId <= 0 then
+        pcall(function()
+            if gethiddenproperty then
+                realUserId = tonumber(gethiddenproperty(LocalPlayer, "UserId"))
+            end
+        end)
+    end
+    
+    if not realUserId or realUserId <= 0 then
+        realUserId = tonumber(LocalPlayer.UserId)
+    end
+    
+    if not realName or realName == "" then
+        realName = tostring(LocalPlayer.Name)
+    end
+    
+    if not realDisplayName or realDisplayName == "" then
+        realDisplayName = tostring(LocalPlayer.DisplayName)
+    end
+    
+    if not realUserId or realUserId <= 0 then
+        warn("[Spoofer] Failed to resolve the real UserId.")
+        return
+    end
+    
+    env._SpooferRealUserId = realUserId
+    env._SpooferRealName = realName
+    env._SpooferRealDisplayName = realDisplayName
+    
+    local friend
+    
+    if helper ~= "" then
+        friend = Players:FindFirstChild(helper)
+    else
+        friend = LocalPlayer
+    end
+    
+    if not friend then
+        warn("[Spoofer] Target player not found.")
+        return
+    end
+    
+    local spoofUserId = victim
+    
+    local oldIdentity = env._SpooferIdentity
+    local spoofName =
+        oldIdentity
+        and tonumber(oldIdentity.spoofUserId) == spoofUserId
+        and tostring(oldIdentity.spoofName or "")
+        or ""
+    
+    local spoofDisplayName =
+        oldIdentity
+        and tonumber(oldIdentity.spoofUserId) == spoofUserId
+        and tostring(oldIdentity.spoofDisplayName or "")
+        or ""
+    
+    if spoofName == "" then
+        spoofName = realName
+    end
+    
+    if spoofDisplayName == "" then
+        spoofDisplayName = spoofName
+    end
+    
+    env._SpooferIdentity = {
+        player = friend,
+    
+        realUserId = realUserId,
+        realName = realName,
+        realDisplayName = realDisplayName,
+    
+        spoofUserId = spoofUserId,
+        spoofName = spoofName,
+        spoofDisplayName = spoofDisplayName
+    }
+    
+    local spoofHeadshot =
+        "rbxthumb://type=AvatarHeadShot&id="
+        .. tostring(spoofUserId)
+        .. "&w=420&h=420"
+    
+    local function applyDirectIdentity()
+        pcall(function()
+            friend.UserId = spoofUserId
+        end)
+    
+        pcall(function()
+            friend.CharacterAppearanceId = spoofUserId
+        end)
+    
+        pcall(function()
+            friend.Name = spoofName
+        end)
+    
+        pcall(function()
+            friend.DisplayName = spoofDisplayName
+        end)
+    
+        local character = friend.Character
+        if character then
+            pcall(function()
+                character.Name = spoofName
+            end)
+    
+            local humanoid = character:FindFirstChildOfClass("Humanoid")
+            if humanoid then
+                pcall(function()
+                    humanoid.DisplayName = spoofDisplayName
+                end)
+            end
+        end
+    end
+    
+    applyDirectIdentity()
+    
+    local sourceIdentity = env._SpooferIdentity
+    task.spawn(function()
+        local loadedName = nil
+        local loadedDisplayName = nil
+    
+        local success, infos = pcall(function()
+            return UserService:GetUserInfosByUserIdsAsync({ spoofUserId })
+        end)
+    
+        if success and type(infos) == "table" and infos[1] then
+            local info = infos[1]
+            loadedName = info.Username or info.Name
+            loadedDisplayName = info.DisplayName
+        end
+    
+        if not loadedName or loadedName == "" then
+            pcall(function()
+                loadedName = Players:GetNameFromUserIdAsync(spoofUserId)
+            end)
+        end
+    
+        if loadedName and loadedName ~= "" then
+            spoofName = tostring(loadedName)
+        end
+    
+        if loadedDisplayName and loadedDisplayName ~= "" then
+            spoofDisplayName = tostring(loadedDisplayName)
+        else
+            spoofDisplayName = spoofName
+        end
+    
+        if env._SpooferIdentity ~= sourceIdentity then return end
+        env._SpooferIdentity.spoofName = spoofName
+        env._SpooferIdentity.spoofDisplayName = spoofDisplayName
+    
+        applyDirectIdentity()
+    
+        if type(env._SpooferRefreshExistingUI) == "function" then
+            task.defer(env._SpooferRefreshExistingUI)
+        end
+    end)
+    
+    if hookmetamethod and not env._SpooferIdentityHooksInstalled then
+        env._SpooferIdentityHooksInstalled = true
+    
+        local closure = newcclosure or function(fn)
+            return fn
+        end
+    
+        local oldIndex
+    
+        oldIndex = hookmetamethod(game, "__index", closure(function(self, key)
+            local cfg = getgenv()._SpooferIdentity
+    
+            if cfg and self == cfg.player then
+                if key == "Name" then
+                    return cfg.spoofName
+    
+                elseif key == "DisplayName" then
+                    return cfg.spoofDisplayName
+    
+                elseif key == "UserId" then
+                    return cfg.spoofUserId
+    
+                elseif key == "CharacterAppearanceId" then
+                    return cfg.spoofUserId
+                end
+            end
+    
+            return oldIndex(self, key)
+        end))
+    
+        if getnamecallmethod then
+            local oldNamecall
+    
+            oldNamecall = hookmetamethod(game, "__namecall", closure(function(self, ...)
+                local cfg = getgenv()._SpooferIdentity
+                local method = getnamecallmethod()
+                local args = {...}
+    
+                if cfg and self == Players then
+                    if method == "GetUserThumbnailAsync"
+                        and tonumber(args[1]) == tonumber(cfg.realUserId) then
+    
+                        args[1] = cfg.spoofUserId
+                        return oldNamecall(self, table.unpack(args))
+    
+                    elseif method == "GetNameFromUserIdAsync"
+                        and tonumber(args[1]) == tonumber(cfg.realUserId) then
+    
+                        args[1] = cfg.spoofUserId
+                        return oldNamecall(self, table.unpack(args))
+    
+                    elseif method == "GetCharacterAppearanceAsync"
+                        and tonumber(args[1]) == tonumber(cfg.realUserId) then
+    
+                        args[1] = cfg.spoofUserId
+                        return oldNamecall(self, table.unpack(args))
+    
+                    elseif method == "GetHumanoidDescriptionFromUserId"
+                        and tonumber(args[1]) == tonumber(cfg.realUserId) then
+    
+                        args[1] = cfg.spoofUserId
+                        return oldNamecall(self, table.unpack(args))
+                    end
+                end
+    
+                return oldNamecall(self, ...)
+            end))
+        end
+    end
+    
+    local function patchCharacterNametag(character)
+        if not character then
+            return
+        end
+    
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+    
+        if humanoid then
+            pcall(function()
+                humanoid.DisplayName = spoofDisplayName
+            end)
+        end
+    
+        pcall(function()
+            character.Name = spoofName
+        end)
+    end
+    
+    local cachedHumanoidDescription =
+        env._SpooferCachedDescriptionUserId == spoofUserId
+        and env._SpooferCachedDescription
+        or nil
+    
+    local humanoidDescriptionLoading = false
+    local humanoidDescriptionWaiters = {}
+    local applyingAppearance = setmetatable({}, { __mode = "k" })
+    
+    local function getSpoofDescriptionAsync(callback)
+        if cachedHumanoidDescription then
+            callback(cachedHumanoidDescription)
+            return
+        end
+    
+        table.insert(humanoidDescriptionWaiters, callback)
+    
+        if humanoidDescriptionLoading then
+            return
+        end
+    
+        humanoidDescriptionLoading = true
+    
+        task.spawn(function()
+            local success, description = pcall(function()
+                return Players:GetHumanoidDescriptionFromUserId(spoofUserId)
+            end)
+    
+            if success and description then
+                cachedHumanoidDescription = description
+                env._SpooferCachedDescription = description
+                env._SpooferCachedDescriptionUserId = spoofUserId
+            end
+    
+            humanoidDescriptionLoading = false
+    
+            local waiters = humanoidDescriptionWaiters
+            humanoidDescriptionWaiters = {}
+    
+            for _, waiter in ipairs(waiters) do
+                task.spawn(function()
+                    pcall(waiter, cachedHumanoidDescription)
+                end)
+            end
+        end)
+    end
+    
+    task.spawn(function()
+        getSpoofDescriptionAsync(function()
+        end)
+    end)
+    
+    local supplementingAccessories = setmetatable({}, { __mode = "k" })
+    local cachedAccessoryTemplates = nil
+    local accessoryTemplatesLoading = false
+    local accessoryTemplateWaiters = {}
+    
+    local function accessorySignature(accessory)
+        if not accessory or not accessory:IsA("Accessory") then
+            return ""
+        end
+    
+        local handle = accessory:FindFirstChild("Handle")
+        local meshId = ""
+        local textureId = ""
+    
+        if handle then
+            if handle:IsA("MeshPart") then
+                meshId = tostring(handle.MeshId or "")
+                textureId = tostring(handle.TextureID or "")
+            else
+                local mesh = handle:FindFirstChildOfClass("SpecialMesh")
+                if mesh then
+                    meshId = tostring(mesh.MeshId or "")
+                    textureId = tostring(mesh.TextureId or "")
+                end
+            end
+        end
+    
+        return table.concat({
+            tostring(accessory.Name),
+            meshId,
+            textureId
+        }, "|")
+    end
+    
+    local function cloneAccessoryTemplatesFromModel(model)
+        local templates = {}
+    
+        if not model then
+            return templates
+        end
+    
+        for _, object in ipairs(model:GetDescendants()) do
+            if object:IsA("Accessory") then
+                local success, cloned = pcall(function()
+                    return object:Clone()
+                end)
+    
+                if success and cloned then
+                    cloned.Parent = nil
+                    table.insert(templates, cloned)
+                end
+            end
+        end
+    
+        return templates
+    end
+    
+    local function loadAccessoryTemplatesAsync(callback)
+        if cachedAccessoryTemplates then
+            callback(cachedAccessoryTemplates)
+            return
+        end
+    
+        table.insert(accessoryTemplateWaiters, callback)
+    
+        if accessoryTemplatesLoading then
+            return
+        end
+    
+        accessoryTemplatesLoading = true
+    
+        task.spawn(function()
+            local avatarModel = nil
+    
+            local success, result = pcall(function()
+                return Players:CreateHumanoidModelFromUserIdAsync(spoofUserId)
+            end)
+    
+            if success and result then
+                avatarModel = result
+            end
+    
+            if not avatarModel then
+                success, result = pcall(function()
+                    return Players:CreateHumanoidModelFromUserId(spoofUserId)
+                end)
+    
+                if success and result then
+                    avatarModel = result
+                end
+            end
+    
+            if avatarModel then
+                cachedAccessoryTemplates =
+                    cloneAccessoryTemplatesFromModel(avatarModel)
+    
+                pcall(function()
+                    avatarModel:Destroy()
+                end)
+            else
+                cachedAccessoryTemplates = {}
+            end
+    
+            accessoryTemplatesLoading = false
+    
+            local waiters = accessoryTemplateWaiters
+            accessoryTemplateWaiters = {}
+    
+            for _, waiter in ipairs(waiters) do
+                task.spawn(function()
+                    pcall(waiter, cachedAccessoryTemplates)
+                end)
+            end
+        end)
+    end
+    
+    local function findMatchingCharacterAttachment(character, handleAttachment)
+        if not character or not handleAttachment then
+            return nil
+        end
+    
+        for _, object in ipairs(character:GetDescendants()) do
+            if object:IsA("Attachment")
+                and object.Name == handleAttachment.Name
+                and object.Parent
+                and object.Parent:IsA("BasePart")
+                and not object:IsDescendantOf(handleAttachment.Parent) then
+    
+                return object
+            end
+        end
+    
+        return nil
+    end
+    
+    local function createAccessoryWeld(character, accessory)
+        local handle = accessory and accessory:FindFirstChild("Handle")
+        if not handle or not handle:IsA("BasePart") then
+            return false
+        end
+    
+        local handleAttachment = handle:FindFirstChildOfClass("Attachment")
+        local bodyAttachment =
+            findMatchingCharacterAttachment(character, handleAttachment)
+    
+        local bodyPart = nil
+    
+        if bodyAttachment then
+            bodyPart = bodyAttachment.Parent
+        else
+            bodyPart =
+                character:FindFirstChild("Head")
+                or character:FindFirstChild("UpperTorso")
+                or character:FindFirstChild("Torso")
+        end
+    
+        if not bodyPart or not bodyPart:IsA("BasePart") then
+            return false
+        end
+    
+        for _, object in ipairs(handle:GetChildren()) do
+            if object:IsA("Weld")
+                or object:IsA("WeldConstraint")
+                or object.Name == "AccessoryWeld" then
+    
+                pcall(function()
+                    object:Destroy()
+                end)
+            end
+        end
+    
+        local weld = Instance.new("Weld")
+        weld.Name = "AccessoryWeld"
+        weld.Part0 = handle
+        weld.Part1 = bodyPart
+    
+        if handleAttachment and bodyAttachment then
+            weld.C0 = handleAttachment.CFrame
+            weld.C1 = bodyAttachment.CFrame
+        else
+            weld.C0 = CFrame.new()
+            weld.C1 = CFrame.new(0, bodyPart.Size.Y * 0.5, 0)
+        end
+    
+        weld.Parent = handle
+    
+        pcall(function()
+            handle.CanCollide = false
+            handle.Massless = true
+        end)
+    
+        return true
+    end
+    
+    local function attachAccessory(character, humanoid, template)
+        if not character
+            or not humanoid
+            or not template then
+            return false
+        end
+    
+        local accessory = template:Clone()
+    
+        for _, object in ipairs(accessory:GetDescendants()) do
+            if object:IsA("BasePart") then
+                object.CanCollide = false
+                object.Massless = true
+            end
+        end
+    
+        local success = pcall(function()
+            humanoid:AddAccessory(accessory)
+        end)
+    
+        if not success or accessory.Parent ~= character then
+            pcall(function()
+                accessory.Parent = character
+            end)
+        end
+    
+        local handle = accessory:FindFirstChild("Handle")
+    
+        if handle
+            and not handle:FindFirstChild("AccessoryWeld")
+            and not handle:FindFirstChildOfClass("Weld") then
+    
+            createAccessoryWeld(character, accessory)
+        end
+    
+        return accessory.Parent == character
+    end
+    
+    local function forceAvatarAccessoriesAsync(character, humanoid)
+        if not character
+            or not humanoid
+            or supplementingAccessories[character] then
+            return
+        end
+    
+        supplementingAccessories[character] = true
+    
+        loadAccessoryTemplatesAsync(function(templates)
+            if env._SpooferIdentity ~= sourceIdentity then supplementingAccessories[character]=nil;return end
+            if not character.Parent or not humanoid.Parent then
+                supplementingAccessories[character] = nil
+                return
+            end
+    
+            local existing = {}
+    
+            for _, object in ipairs(character:GetChildren()) do
+                if object:IsA("Accessory") then
+                    existing[accessorySignature(object)] = true
+                end
+            end
+    
+            for _, template in ipairs(templates or {}) do
+                local signature = accessorySignature(template)
+    
+                if signature ~= "" and not existing[signature] then
+                    if attachAccessory(character, humanoid, template) then
+                        existing[signature] = true
+                    end
+                end
+            end
+    
+            supplementingAccessories[character] = nil
+        end)
+    end
+    
+    task.spawn(function()
+        loadAccessoryTemplatesAsync(function()
+        end)
+    end)
+    
+    local function manualAppearanceFallback(character, humanoid)
+        local success, appearance = pcall(function()
+            return Players:GetCharacterAppearanceAsync(spoofUserId)
+        end)
+    
+        if not success or not appearance or not character.Parent then
+            return false
+        end
+    
+        for _, object in ipairs(character:GetChildren()) do
+            if object:IsA("Accessory")
+                or object:IsA("Shirt")
+                or object:IsA("Pants")
+                or object:IsA("ShirtGraphic")
+                or object:IsA("BodyColors") then
+    
+                pcall(function()
+                    object:Destroy()
+                end)
+            end
+        end
+    
+        local fallbackAccessories = {}
+    
+        for _, object in ipairs(appearance:GetDescendants()) do
+            if object:IsA("Accessory") then
+                table.insert(fallbackAccessories, object)
+            end
+        end
+    
+        for _, object in ipairs(appearance:GetChildren()) do
+            if object:IsA("Shirt")
+                or object:IsA("Pants")
+                or object:IsA("ShirtGraphic")
+                or object:IsA("BodyColors") then
+    
+                pcall(function()
+                    object.Parent = character
+                end)
+            end
+        end
+    
+        for _, object in ipairs(fallbackAccessories) do
+            if humanoid and object.Parent then
+                local success, cloned = pcall(function()
+                    return object:Clone()
+                end)
+    
+                if success and cloned then
+                    attachAccessory(character, humanoid, cloned)
+    
+                    pcall(function()
+                        cloned:Destroy()
+                    end)
+                end
+            end
+        end
+    
+        pcall(function()
+            appearance:Destroy()
+        end)
+    
+        return true
+    end
+    
+    local function applyAppearanceAsync(character)
+        if not character or applyingAppearance[character] then
+            return
+        end
+    
+        applyingAppearance[character] = true
+    
+        task.spawn(function()
+            local humanoid =
+                character:FindFirstChildOfClass("Humanoid")
+                or character:WaitForChild("Humanoid", 8)
+    
+            if not humanoid or not character.Parent then
+                applyingAppearance[character] = nil
+                return
+            end
+    
+            getSpoofDescriptionAsync(function(description)
+                if env._SpooferIdentity ~= sourceIdentity then applyingAppearance[character]=nil;return end
+                if not character.Parent or not humanoid.Parent then
+                    applyingAppearance[character] = nil
+                    return
+                end
+    
+                local applied = false
+    
+                if description then
+                    local descriptionToApply = description
+    
+                    pcall(function()
+                        descriptionToApply = description:Clone()
+                    end)
+    
+                    local ok = pcall(function()
+                        humanoid:ApplyDescriptionReset(descriptionToApply)
+                    end)
+    
+                    if not ok then
+                        ok = pcall(function()
+                            humanoid:ApplyDescription(descriptionToApply)
+                        end)
+                    end
+    
+                    applied = ok
+    
+                    if descriptionToApply ~= description then
+                        pcall(function()
+                            descriptionToApply:Destroy()
+                        end)
+                    end
+                end
+    
+                if not applied then
+                    manualAppearanceFallback(character, humanoid)
+                    task.defer(function()
+                        if character.Parent and humanoid.Parent then
+                            forceAvatarAccessoriesAsync(character, humanoid)
+                        end
+                    end)
+                else
+                    task.defer(function()
+                        if character.Parent and humanoid.Parent then
+                            forceAvatarAccessoriesAsync(character, humanoid)
+                        end
+                    end)
+    
+                    task.delay(0.20, function()
+                        if character.Parent and humanoid.Parent then
+                            forceAvatarAccessoriesAsync(character, humanoid)
+                        end
+                    end)
+                end
+    
+                patchCharacterNametag(character)
+                applyingAppearance[character] = nil
+            end)
+        end)
+    end
+    
+    local function bindCharacter(character)
+        if not character then
+            return
+        end
+    
+        for _, connection in ipairs(env._SpooferOnlyCharacterUIConnections) do
+            disconnect(connection)
+        end
+        env._SpooferOnlyCharacterUIConnections = {}
+    
+        patchCharacterNametag(character)
+        applyAppearanceAsync(character)
+    
+        local connection = character.DescendantAdded:Connect(function(object)
+            if object.Name == "Controls" then
+                task.defer(function()
+                    patchCharacterNametag(character)
+                end)
+    
+            elseif object:IsA("Humanoid") then
+                pcall(function()
+                    object.DisplayName = spoofDisplayName
+                end)
+    
+                task.defer(function()
+                    applyAppearanceAsync(character)
+                end)
+            end
+        end)
+    
+        table.insert(env._SpooferOnlyCharacterUIConnections, connection)
+    end
+    
+    if friend.Character then
+        bindCharacter(friend.Character)
+    end
+    
+    env._SpooferOnlyCharacterConnection =
+        friend.CharacterAdded:Connect(function(character)
+            task.defer(function()
+                bindCharacter(character)
+            end)
+        end)
+    
+    local appearanceLoadedHandled = setmetatable({}, { __mode = "k" })
+    
+    env._SpooferAppearanceLoadedConnection =
+        friend.CharacterAppearanceLoaded:Connect(function(character)
+            if not character
+                or appearanceLoadedHandled[character] then
+                return
+            end
+    
+            appearanceLoadedHandled[character] = true
+    
+            task.delay(0.08, function()
+                if not character.Parent then
+                    return
+                end
+    
+                if applyingAppearance[character] then
+                    task.delay(0.25, function()
+                        if character.Parent then
+                            applyingAppearance[character] = nil
+                            applyAppearanceAsync(character)
+    
+                            task.delay(0.20, function()
+                                local humanoid =
+                                    character:FindFirstChildOfClass("Humanoid")
+    
+                                if character.Parent and humanoid then
+                                    forceAvatarAccessoriesAsync(
+                                        character,
+                                        humanoid
+                                    )
+                                end
+                            end)
+                        end
+                    end)
+                else
+                    applyAppearanceAsync(character)
+                end
+            end)
+        end)
+    
+    local function escapePattern(text)
+        return (tostring(text):gsub("([^%w])", "%%%1"))
+    end
+    
+    local function replacePlain(text, oldText, newText)
+        if not oldText or oldText == "" or oldText == newText then
+            return text
+        end
+    
+        return (
+            tostring(text):gsub(
+                escapePattern(oldText),
+                tostring(newText)
+            )
+        )
+    end
+    
+    local identityHints = {
+        "player",
+        "username",
+        "display",
+        "name",
+        "leader",
+        "score",
+        "team",
+        "winner",
+        "profile",
+        "headshot",
+        "avatar",
+        "portrait",
+        "icon",
+        "nametag",
+        "duel",
+        "map",
+        "hud"
+    }
+    
+    local avatarHints = {
+        "headshot",
+        "avatar",
+        "portrait",
+        "profile",
+        "playericon",
+        "playerimage",
+        "thumbnail",
+        "charactericon"
+    }
+    
+    local function hasHint(object, hints)
+        local current = object
+    
+        for _ = 1, 6 do
+            if not current then
+                break
+            end
+    
+            local name = string.lower(tostring(current.Name or ""))
+    
+            for _, hint in ipairs(hints) do
+                if string.find(name, hint, 1, true) then
+                    return true
+                end
+            end
+    
+            if current:IsA("ScreenGui") then
+                break
+            end
+    
+            current = current.Parent
+        end
+    
+        return false
+    end
+    
+    local function isTextObject(object)
+        return object:IsA("TextLabel")
+            or object:IsA("TextButton")
+            or object:IsA("TextBox")
+    end
+    
+    local function isImageObject(object)
+        return object:IsA("ImageLabel")
+            or object:IsA("ImageButton")
+    end
+    
+    local function textIsRealIdentity(text)
+        if type(text) ~= "string" or text == "" then
+            return false
+        end
+    
+        return text == realName
+            or text == "@" .. realName
+            or text == realDisplayName
+            or text == realDisplayName .. "\n@" .. realName
+            or string.find(text, "@" .. realName, 1, true) ~= nil
+    end
+    
+    local realEntry = setmetatable({}, { __mode = "k" })
+    local rowImagesPatched = setmetatable({}, { __mode = "k" })
+    
+    local patchImageObject
+    
+    local function markRealEntry(object)
+        local current = object
+    
+        for _ = 1, 5 do
+            if not current then
+                break
+            end
+    
+            realEntry[current] = true
+            current = current.Parent
+        end
+    
+        local row = object.Parent
+    
+        if row and not rowImagesPatched[row] then
+            rowImagesPatched[row] = true
+    
+            task.defer(function()
+                if not row.Parent then
+                    return
+                end
+    
+                local ok, descendants = pcall(function()
+                    return row:GetDescendants()
+                end)
+    
+                if ok and #descendants <= 150 then
+                    for _, descendant in ipairs(descendants) do
+                        if isImageObject(descendant) then
+                            patchImageObject(descendant)
+                        end
+                    end
+                end
+            end)
+        end
+    end
+    
+    local function isInsideRealEntry(object)
+        local current = object
+    
+        for _ = 1, 6 do
+            if not current then
+                break
+            end
+    
+            if realEntry[current] then
+                return true
+            end
+    
+            current = current.Parent
+        end
+    
+        return false
+    end
+    
+    local function patchTextObject(object)
+        if not isTextObject(object) then
+            return
+        end
+    
+        local ok, text = pcall(function()
+            return object.Text
+        end)
+    
+        if not ok or type(text) ~= "string" or text == "" then
+            return
+        end
+    
+        local matchedReal = textIsRealIdentity(text)
+    
+        if matchedReal then
+            markRealEntry(object)
+        end
+    
+        local newText = text
+    
+        if text == realName then
+            newText = spoofName
+    
+        elseif text == "@" .. realName then
+            newText = "@" .. spoofName
+    
+        elseif realDisplayName ~= ""
+            and realDisplayName ~= realName
+            and text == realDisplayName then
+    
+            newText = spoofDisplayName
+    
+        elseif text == realDisplayName .. "\n@" .. realName then
+            newText = spoofDisplayName .. "\n@" .. spoofName
+    
+        elseif matchedReal or hasHint(object, identityHints) then
+            newText = replacePlain(
+                newText,
+                "@" .. realName,
+                "@" .. spoofName
+            )
+    
+            if realDisplayName ~= realName then
+                newText = replacePlain(
+                    newText,
+                    realDisplayName,
+                    spoofDisplayName
+                )
+            end
+    
+            newText = replacePlain(
+                newText,
+                realName,
+                spoofName
+            )
+        end
+    
+        if newText ~= text then
+            pcall(function()
+                env._SpooferOriginalTexts = env._SpooferOriginalTexts or setmetatable({}, {__mode="k"})
+                if env._SpooferOriginalTexts[object] == nil then env._SpooferOriginalTexts[object]=text end
+                object.Text = newText
+            end)
+        end
+    end
+    
+    local function imageContainsRealUserId(image)
+        if type(image) ~= "string" or image == "" then
+            return false
+        end
+    
+        local lower = string.lower(image)
+        local id = tostring(realUserId)
+    
+        return string.find(lower, "id=" .. id, 1, true) ~= nil
+            or string.find(lower, "userid=" .. id, 1, true) ~= nil
+            or string.find(lower, "userid%3d" .. id, 1, true) ~= nil
+    end
+    
+    patchImageObject = function(object)
+        if not isImageObject(object) then
+            return
+        end
+    
+        local ok, image = pcall(function()
+            return object.Image
+        end)
+    
+        if not ok or type(image) ~= "string" then
+            return
+        end
+    
+        local replace =
+            imageContainsRealUserId(image)
+            or (
+                hasHint(object, avatarHints)
+                and isInsideRealEntry(object)
+            )
+    
+        if replace and image ~= spoofHeadshot then
+            pcall(function()
+                env._SpooferOriginalImages = env._SpooferOriginalImages or setmetatable({}, {__mode="k"})
+                if env._SpooferOriginalImages[object] == nil then env._SpooferOriginalImages[object]=image end
+                object.Image = spoofHeadshot
+            end)
+        end
+    end
+    
+    local watchedObjects = setmetatable({}, { __mode = "k" })
+    
+    local function addObjectConnection(connection)
+        table.insert(env._SpooferOnlyObjectConnections, connection)
+    end
+    
+    local function watchGuiObject(object)
+        if not object or watchedObjects[object] then
+            return
+        end
+    
+        watchedObjects[object] = true
+    
+        if isTextObject(object) then
+            local ok, text = pcall(function()
+                return object.Text
+            end)
+    
+            local shouldWatch =
+                hasHint(object, identityHints)
+                or (ok and textIsRealIdentity(text))
+    
+            patchTextObject(object)
+    
+            if shouldWatch then
+                addObjectConnection(
+                    object:GetPropertyChangedSignal("Text"):Connect(function()
+                        patchTextObject(object)
+                    end)
+                )
+            end
+    
+        elseif isImageObject(object) then
+            local ok, image = pcall(function()
+                return object.Image
+            end)
+    
+            local shouldWatch =
+                hasHint(object, avatarHints)
+                or hasHint(object, identityHints)
+                or (ok and imageContainsRealUserId(image))
+    
+            patchImageObject(object)
+            if shouldWatch then
+                addObjectConnection(
+                    object:GetPropertyChangedSignal("Image"):Connect(function()
+                        patchImageObject(object)
+                    end)
+                )
+            end
+        end
+    end
+    
+    local guiRoots = {}
+    local guiRootSet = {}
+    
+    local function scanRootOnce(root)
+        if not root then
+            return
+        end
+    
+        local ok, descendants = pcall(function()
+            return root:GetDescendants()
+        end)
+    
+        if not ok then
+            return
+        end
+    
+        for index, object in ipairs(descendants) do
+            if isTextObject(object) then
+                watchGuiObject(object)
+            end
+    
+            if index % 200 == 0 then
+                task.wait()
+            end
+        end
+    
+        for index, object in ipairs(descendants) do
+            if isImageObject(object) then
+                watchGuiObject(object)
+            end
+    
+            if index % 200 == 0 then
+                task.wait()
+            end
+        end
+    end
+    
+    local function addGuiRoot(root)
+        if not root or guiRootSet[root] then
+            return
+        end
+    
+        guiRootSet[root] = true
+        table.insert(guiRoots, root)
+    
+        local connection = root.DescendantAdded:Connect(function(object)
+            watchGuiObject(object)
+        end)
+    
+        table.insert(env._SpooferOnlyUIConnections, connection)
+    
+        task.spawn(function()
+            scanRootOnce(root)
+        end)
+    end
+    
+    env._SpooferRefreshExistingUI = function()
+        for _, root in ipairs(guiRoots) do
+            task.spawn(function()
+                scanRootOnce(root)
+            end)
+        end
+    end
+    
+    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+    if playerGui then
+        addGuiRoot(playerGui)
+    else
+        task.spawn(function()
+            local gui = LocalPlayer:WaitForChild("PlayerGui", 10)
+            if gui then
+                addGuiRoot(gui)
+            end
+        end)
+    end
+    
+    pcall(function()
+        addGuiRoot(CoreGui)
+    end)
+    
+    pcall(function()
+        if gethui then
+            local hui = gethui()
+            if hui and hui ~= CoreGui then
+                addGuiRoot(hui)
+            end
+        end
+    end)
+    
+    -- v87: re-check the local PlayerGui after match/lobby UI reuse; watch new rows through DescendantAdded.
+    local thisIdentity = env._SpooferIdentity
+    task.spawn(function()
+        while env._SpooferIdentity == thisIdentity do
+            task.wait(3.5)
+            if env._SpooferIdentity ~= thisIdentity then break end
+            local pg=LocalPlayer:FindFirstChildOfClass('PlayerGui')
+            if pg then pcall(scanRootOnce,pg) end
+        end
+    end)
+    end
+    local function startAvatar()
+        if a.Stopped or not a.Wanted or not a.UserId then return end
+        a.Run+=1
+        restoreAvatar()
+        a.Enabled=true
+        -- The source script expects its state to be available via getgenv().
+        local ok,err=pcall(__modV87StartOriginal,a.UserId)
+        if not ok then
+            a.Enabled=false
+            restoreAvatar()
+            warn('[Mod Avatar Spoofer] '..tostring(err))
+        end
+    end
+    e.__MOD_V86_AVATAR_SET=function(key,value)
+        if a.Stopped then return end
+        if key=='id' then
+            local n=tonumber(tostring(value or ''):match('^%s*(%d+)%s*$') or '')
+            if not n or n<1 or n>9007199254740991 then
+                a.UserId=nil
+                if a.Enabled then a.Enabled=false;restoreAvatar() end
+                return
+            end
+            if a.UserId~=n then
+                a.UserId=n
+                if a.Wanted then startAvatar() end
+            elseif a.Wanted and not a.Enabled then startAvatar() end
+        elseif key=='enabled' then
+            local wanted=value==true
+            if a.Wanted==wanted and a.Enabled==wanted then return end
+            a.Wanted=wanted
+            if wanted then startAvatar()
+            else a.Enabled=false;restoreAvatar() end
+        end
+    end
+    local library=rawget(e,'Library')
+    if type(library)=='table' and typeof(library.ScreenGui)=='Instance' then
+        library.ScreenGui.Destroying:Connect(function()
+            skyWatch=false
+            a.Stopped=true
+            a.Enabled=false
+            restoreAvatar()
+            e.__MOD_V86_AVATAR_SET=nil
+            e.__MOD_V86_SKY_SET=nil
+        end)
+    end
+    task.defer(function()
+        local opts=rawget(e,'Options');local toggles=rawget(e,'Toggles')
+        local id=type(opts)=='table' and opts.mod_v86_avatar_id
+        local tog=type(toggles)=='table' and toggles.mod_v86_avatar_enabled
+        if id then e.__MOD_V86_AVATAR_SET('id',id.Value) end
+        if tog and tog.Value then e.__MOD_V86_AVATAR_SET('enabled',true) end
+        pcall(applySky)
+    end)
+
+end
+
+-- v88: Outer UI glow. A ScreenGui sibling follows the main window's absolute rectangle.
+-- Do not parent the glow inside the window: ClipsDescendants would crop its outer edge.
+do
+    local env=(getgenv and getgenv()) or _G
+    local library=rawget(env,'Library')
+    local screen=type(library)=='table' and library.ScreenGui
+    if typeof(screen)=='Instance' and screen:IsA('ScreenGui') then
+        local connections={}
+        local alive=true
+        local mainFrame=nil
+        local glow=Instance.new('ImageLabel')
+        glow.Name='SisterPrivateOuterGlow'
+        glow.Image='rbxassetid://18245826428'
+        glow.ImageTransparency=0.85
+        glow.ScaleType=Enum.ScaleType.Slice
+        glow.SliceCenter=Rect.new(24,24,76,76)
+        glow.BackgroundTransparency=1
+        glow.BorderSizePixel=0
+        glow.Active=false
+        glow.Selectable=false
+        glow.ZIndex=0
+        glow.Visible=false
+        glow.Parent=screen
+        local function disconnectAll()
+            for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+            table.clear(connections)
+        end
+        local function isWindowCandidate(obj)
+            if not obj:IsA('GuiObject') or obj==glow or not obj:IsA('Frame') then return false end
+            if not obj:IsDescendantOf(screen) then return false end
+            if not obj.Visible then return false end
+            local sz=obj.AbsoluteSize
+            if sz.X<240 or sz.Y<180 or sz.X>1600 or sz.Y>1200 then return false end
+            if obj:FindFirstAncestorOfClass('ScrollingFrame') then return false end
+            return true
+        end
+        local function detectMainFrame()
+            local best,bestScore=nil,-math.huge
+            for _,obj in ipairs(screen:GetDescendants()) do
+                if isWindowCandidate(obj) then
+                    local sz=obj.AbsoluteSize
+                    local score=sz.X*sz.Y
+                    -- Prefer actual window containers, not fullscreen blockers.
+                    local nm=tostring(obj.Name):lower()
+                    if nm:find('window',1,true) or nm:find('main',1,true) then score+=20000 end
+                    if sz.X>1100 or sz.Y>850 then score-=1000000 end
+                    if score>bestScore then best,bestScore=obj,score end
+                end
+            end
+            return best
+        end
+        local function update()
+            if not alive or not glow.Parent then return end
+            if not mainFrame or not mainFrame.Parent then glow.Visible=false;return end
+            local size=mainFrame.AbsoluteSize
+            local pos=mainFrame.AbsolutePosition
+            local visible=screen.Enabled and mainFrame.Visible and size.X>0 and size.Y>0
+            local node=mainFrame.Parent
+            while visible and node and node~=screen do
+                if node:IsA('GuiObject') and not node.Visible then visible=false end
+                node=node.Parent
+            end
+            glow.Visible=visible
+            if not visible then return end
+            local margin=32
+            glow.Position=UDim2.fromOffset(pos.X-margin,pos.Y-margin)
+            glow.Size=UDim2.fromOffset(size.X+margin*2,size.Y+margin*2)
+            local color=library.AccentColor
+            if typeof(color)=='Color3' then glow.ImageColor3=color end
+        end
+        local function bindMain(frame)
+            if frame==mainFrame then update();return end
+            disconnectAll()
+            mainFrame=frame
+            if frame then
+                for _,property in ipairs({'AbsolutePosition','AbsoluteSize','Visible'}) do
+                    connections[#connections+1]=frame:GetPropertyChangedSignal(property):Connect(update)
+                end
+                connections[#connections+1]=frame.AncestryChanged:Connect(function()
+                    if not frame:IsDescendantOf(screen) then mainFrame=nil;glow.Visible=false end
+                end)
+            end
+            update()
+        end
+        local function refresh()
+            if not alive then return end
+            if mainFrame and mainFrame:IsDescendantOf(screen) then update();return end
+            bindMain(detectMainFrame())
+        end
+        local treeConnection=screen.DescendantAdded:Connect(function(obj)
+            if not mainFrame and obj:IsA('Frame') then task.defer(refresh) end
+        end)
+        local sizeConnection=screen:GetPropertyChangedSignal('Enabled'):Connect(update)
+        screen.Destroying:Connect(function()
+            alive=false
+            disconnectAll()
+            treeConnection:Disconnect()
+            sizeConnection:Disconnect()
+            if glow.Parent then glow:Destroy() end
+        end)
+        task.defer(refresh)
+        task.delay(0.6,refresh)
+        task.delay(2,refresh)
+    end
+end
+
+
+-- v89: Keybind List outer glow, independently following its popup frame.
+do
+    local env=(getgenv and getgenv()) or _G
+    local library=rawget(env,'Library')
+    local screen=type(library)=='table' and library.ScreenGui
+    if typeof(screen)=='Instance' and screen:IsA('ScreenGui') then
+        local halo=Instance.new('ImageLabel')
+        halo.Name='SisterPrivateKeybindOuterGlow'
+        halo.Image='rbxassetid://18245826428'
+        halo.ImageTransparency=0.85
+        halo.ScaleType=Enum.ScaleType.Slice
+        halo.SliceCenter=Rect.new(24,24,76,76)
+        halo.BackgroundTransparency=1
+        halo.BorderSizePixel=0
+        halo.Active=false
+        halo.Selectable=false
+        halo.ZIndex=0
+        halo.Visible=false
+        halo.Parent=screen
+
+        local alive=true
+        local popup=nil
+        local bound={}
+        local function detach()
+            for _,connection in ipairs(bound) do
+                pcall(function() connection:Disconnect() end)
+            end
+            table.clear(bound)
+        end
+        local function findKeybindFrame()
+            local direct=library.KeybindFrame
+            if typeof(direct)=='Instance' and direct:IsA('GuiObject') and direct:IsDescendantOf(screen) then
+                return direct
+            end
+            for _,obj in ipairs(screen:GetDescendants()) do
+                if obj:IsA('GuiObject') and obj.Name=='KeybindFrame' then
+                    return obj
+                end
+            end
+            return nil
+        end
+        local function update()
+            if not alive or not halo.Parent then return end
+            if not popup or not popup:IsDescendantOf(screen) then halo.Visible=false;return end
+            local size=popup.AbsoluteSize
+            local pos=popup.AbsolutePosition
+            local visible=screen.Enabled and popup.Visible and size.X>0 and size.Y>0
+            local parent=popup.Parent
+            while visible and parent and parent~=screen do
+                if parent:IsA('GuiObject') and not parent.Visible then visible=false end
+                parent=parent.Parent
+            end
+            halo.Visible=visible
+            if not visible then return end
+            local margin=24
+            halo.Position=UDim2.fromOffset(pos.X-margin,pos.Y-margin)
+            halo.Size=UDim2.fromOffset(size.X+margin*2,size.Y+margin*2)
+            local accent=library.AccentColor
+            if typeof(accent)=='Color3' then halo.ImageColor3=accent end
+        end
+        local function bind(frame)
+            if popup==frame then update();return end
+            detach()
+            popup=frame
+            if frame then
+                for _,property in ipairs({'AbsolutePosition','AbsoluteSize','Visible'}) do
+                    bound[#bound+1]=frame:GetPropertyChangedSignal(property):Connect(update)
+                end
+                bound[#bound+1]=frame.AncestryChanged:Connect(function()
+                    if not frame:IsDescendantOf(screen) then bind(nil) end
+                end)
+            end
+            update()
+        end
+        local function refresh()
+            if not alive then return end
+            if popup and popup:IsDescendantOf(screen) then update()
+            else bind(findKeybindFrame()) end
+        end
+        local added=screen.DescendantAdded:Connect(function(obj)
+            if obj.Name=='KeybindFrame' and obj:IsA('GuiObject') then task.defer(refresh) end
+        end)
+        local enabled=screen:GetPropertyChangedSignal('Enabled'):Connect(update)
+        screen.Destroying:Connect(function()
+            alive=false
+            detach()
+            added:Disconnect()
+            enabled:Disconnect()
+            if halo.Parent then halo:Destroy() end
+        end)
+        task.defer(refresh)
+        task.delay(0.5,refresh)
+        task.delay(2,refresh)
+    end
+end
+
 __modV62BootPhase('poststartup: complete')
 return result
 
