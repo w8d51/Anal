@@ -32,10 +32,15 @@ local __modV62LogPath = 'ModdedUnnamed/boot_diagnostic.txt'
 local function __modV62BootPhase(phase)
     local line = '[Mod boot v62] ' .. tostring(phase)
     warn(line)
-    if type(writefile)=='function' then
-        pcall(function()
-            if type(makefolder)=='function' then makefolder('ModdedUnnamed') end
-            writefile(__modV62LogPath, line)
+    -- v68: ordinary boot checkpoints should not synchronously write to disk.
+    -- Persist only diagnostic events that may explain an unexpected return.
+    if (tostring(phase):find('error',1,true) or tostring(phase):find('OnTeleport',1,true))
+        and type(writefile)=='function' then
+        task.defer(function()
+            pcall(function()
+                if type(makefolder)=='function' then makefolder('ModdedUnnamed') end
+                writefile(__modV62LogPath, line)
+            end)
         end)
     end
 end
@@ -2001,9 +2006,11 @@ function Native.configuration(captures)
                     local epoch = state.generation
                     local started = os.clock()
                     local applied, checked = 0, 0
-                    -- Short, predictable batches keep callback-heavy options responsive.
-                    while state.cursor <= #items and applied < 10 and checked < 100
-                        and os.clock()-started < 0.0018 do
+                    -- v68: finish light config entries faster, without a long
+                    -- uninterrupted burst on slower mobile clients. The time budget
+                    -- is absolute, so costly SetValue callbacks yield promptly.
+                    while state.cursor <= #items and applied < 28 and checked < 200
+                        and os.clock()-started < 0.0030 do
                         if epoch ~= state.generation then break end
                         local item = items[state.cursor]
                         state.cursor += 1
@@ -2037,7 +2044,9 @@ function Native.configuration(captures)
                         end
                         state.items=pending
                         state.cursor=1
-                        if #pending>0 then task.wait(0.08) end
+                        -- New UI controls can register in the next frame. Avoid an
+                        -- artificial 80-ms wait on every retry pass.
+                        if #pending>0 then runService.Heartbeat:Wait() end
                     end
                     if #state.items==0 then break end
                     runService.Heartbeat:Wait()
@@ -4646,7 +4655,7 @@ function Native.tab(captures)
             return group
         end
         local function __modV24ESPToggles(group)
-            return group -- v67: Rank/Glow ESP removed
+            if true then return group end -- v69: disable Rank/Glow ESP without invalid early return
             local e=(getgenv and getgenv()) or _G
             local t=rawget(e,'Toggles')
             if tab.__modV24ESPCreated or (type(t)=='table' and t.mod_v19_rank_esp_enabled) then return group end
@@ -4669,7 +4678,7 @@ function Native.tab(captures)
             return group
         end
         local function __modV19GroupESP(group, groupName)
-            return group -- v67: no Rank/Glow ESP fallback UI
+            if true then return group end -- v69: disable Rank/Glow ESP fallback without invalid early return
             -- ESP can also be built using groupboxes instead of the nested Options tabbox.
             local tabName=tostring(capture07.Text or ''):lower()
             local boxName=tostring(groupName or ''):lower()
