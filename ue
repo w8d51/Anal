@@ -4351,7 +4351,7 @@ function Native.tabBox(captures)
             local __modESPPanelName=tostring(value015 or ''):lower()
             local __modExistingToggles=rawget((getgenv and getgenv()) or _G,'Toggles')
             -- Only the actual ESP > options tab is eligible; never override appearance.
-            if __modESPPanelName=='options'
+            if false and __modESPPanelName=='options'
                 and not tabContainer.__modV24ESPAdded
                 and (tostring(__modESPBoxName):find('esp',1,true)
                     or (type(__modExistingToggles)=='table' and (
@@ -4848,60 +4848,102 @@ function Native.tab(captures)
             end
             return group
         end
-        -- V55: No parallel Automation group/tabbox. Only inspect original UI sections.
-        local function __modV55BindNativeSection(section,sectionName)
-            local n=tostring(sectionName or ''):lower()
-            if n~='loadout' then return section end
-            -- The game's own UI builder normally adds these controls immediately.
-            -- Defer verification until the original builder had its chance.
-            task.defer(function()
-                local t=capture01.Toggles or {}
-                if not t.auto_select_enabled and section and type(section.AddToggle)=='function' then
-                    pcall(function() section:AddToggle('auto_select_enabled',{Text='auto select',Default=false}) end)
+        -- V51: make native automation settings visible even if the VM skips their controls.
+        local function __modV51MiscAutomation()
+            local title=tostring(capture07.Text or ''):lower()
+            if title~='misc' and title~='miscellaneous' then return end
+            if tab.__modV51MiscAutomationAdded then return end
+            tab.__modV51MiscAutomationAdded=true
+            local env=(getgenv and getgenv()) or _G
+            local box=tab:AddGroupbox({Side=1,Name='Automation'})
+            local function forward(id,value,option)
+                local controls=option and (capture01.Options or rawget(env,'Options'))
+                    or (capture01.Toggles or rawget(env,'Toggles'))
+                local target=type(controls)=='table' and controls[id]
+                if target and type(target.SetValue)=='function' then
+                    pcall(function() target:SetValue(value) end)
+                else
+                    warn('[Mod Automation] Native '..tostring(id)..' is not available yet')
                 end
-            end)
-            return section
-        end
-        local function __modV55BindNativeTabs(box)
-            if not box or type(box.AddTab)~='function' or box.__modV55Bound then return box end
-            box.__modV55Bound=true
-            local orig=box.AddTab
-            box.AddTab=function(self,name,...)
-                local panel=orig(self,name,...)
-                local n=tostring(name or ''):lower()
-                if n=='auto queue' or n=='auto ban' then
-                    task.defer(function()
-                        if not panel or type(panel.AddToggle)~='function' then return end
-                        local t=capture01.Toggles or {}
-                        local o=capture01.Options or {}
-                        local function toggle(id,label)
-                            if not t[id] then pcall(function() panel:AddToggle(id,{Text=label,Default=false}) end) end
-                        end
-                        local function dropdown(id,label,vals,def)
-                            if not o[id] then pcall(function() panel:AddDropdown(id,{Text=label,Values=vals,Default=def}) end) end
-                        end
-                        local function slider(id,label)
-                            if not o[id] then pcall(function() panel:AddSlider(id,{Text=label,Default=0,Min=0,Max=5,Suffix='s',Rounding=1,Compact=true}) end) end
-                        end
-                        if n=='auto queue' then
-                            toggle('auto_queue_enabled','enabled')
-                            dropdown('auto_queue_mode','Game Mode',{'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
-                        else
-                            toggle('autoban_maps','ban random map')
-                            slider('autoban_map_delay','map ban delay')
-                            toggle('autoban_weapons','ban weapons')
-                            slider('autoban_first_delay','first ban')
-                            slider('autoban_second_delay','second ban')
-                        end
-                    end)
-                end
-                return panel
             end
-            return box
+            box:AddToggle('mod_v51_auto_queue_ui',{Text='Auto Queue',Default=false,
+                Callback=function(v) forward('auto_queue_enabled',v==true,false) end})
+            box:AddDropdown('mod_v51_auto_queue_mode_ui',{Text='Queue Mode',Values={'1v1','2v2','3v3','4v4','5v5'},Default='1v1',
+                Callback=function(v) forward('auto_queue_mode',v,true) end})
+            box:AddToggle('mod_v51_auto_ban_ui',{Text='Auto Ban',Default=false,
+                Callback=function(v) forward('autoban_maps',v==true,false) end})
+            box:AddToggle('mod_v51_loadout_ui',{Text='Loadout',Default=false,
+                Callback=function(v) forward('loadout_unrestricted',v==true,false) end})
+        end
+        -- v56: The native ESP tab sometimes has no 'options' subbox.
+        -- Add the existing rank/glow feature controls to an explicit ESP section.
+        local function __modV56ESPSection()
+            if tostring(capture07.Text or ''):lower()~='esp' then return end
+            if tab.__modV56ESPSectionAdded then return end
+            tab.__modV56ESPSectionAdded=true
+            tab.__modV51ESPFallback=true
+            local section=tab:AddGroupbox({Side=2,Name='Rank / Glow ESP'})
+            local scope=(getgenv and getgenv()) or _G
+            local toggles=capture01.Toggles or {}
+            if not toggles.mod_v19_rank_esp_enabled then
+                section:AddToggle('mod_v19_rank_esp_enabled',{
+                    Text='Rank ESP',Default=false,
+                    Callback=function(v)
+                        local fn=rawget(scope,'__MOD_V19_RANK_SET')
+                        if type(fn)=='function' then pcall(fn,v==true) end
+                    end,
+                })
+            end
+            if not toggles.mod_v21_glow_esp_enabled then
+                section:AddToggle('mod_v21_glow_esp_enabled',{
+                    Text='Glow ESP',Default=false,
+                    Callback=function(v)
+                        local fn=rawget(scope,'__MOD_V21_GLOW_SET')
+                        if type(fn)=='function' then pcall(fn,v==true) end
+                    end,
+                })
+            end
+        end
+        -- v54: Recovered layout/flags from Idk(3).txt.
+        -- The v51 Automation proxy was not the original UI, and used a wrong Loadout flag.
+        local function __modV54NativeAutomation()
+            local pageName=tostring(capture07.Text or ''):lower()
+            if pageName~='misc' and pageName~='miscellaneous' then return end
+            if tab.__modV54NativeAutomation then return end
+            tab.__modV54NativeAutomation=true
+            local existingT=capture01.Toggles or {}
+            local existingO=capture01.Options or {}
+            local function addToggle(section,id,text)
+                if existingT[id] then return end
+                section:AddToggle(id,{Text=text,Default=false})
+            end
+            local function addDropdown(section,id,text,values,default)
+                if existingO[id] then return end
+                section:AddDropdown(id,{Text=text,Values=values,Default=default})
+            end
+            local function addSlider(section,id,text,default,min,max)
+                if existingO[id] then return end
+                section:AddSlider(id,{Text=text,Default=default,Min=min,Max=max,Rounding=1,Compact=true})
+            end
+            -- These IDs and placements are from the real original source (not proxy callbacks).
+            local loadout=tab:AddGroupbox({Side=1,Name='loadout'})
+            addToggle(loadout,'auto_select_enabled','auto select')
+            local automation=tab:AddTabbox({Name='Automation',Side=2})
+            local queue=automation:AddTab('auto queue')
+            addToggle(queue,'auto_queue_enabled','enabled')
+            addDropdown(queue,'auto_queue_mode','Game Mode',
+                {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
+            local ban=automation:AddTab('auto ban')
+            addToggle(ban,'autoban_maps','ban random map')
+            addSlider(ban,'autoban_map_delay','map ban delay',0,0,5)
+            local weapons={'Riot Shield','Katana','Knife','Shotgun','Assault Rifle','Sniper','Revolver','Uzi','Shorty','Fists','Maul','Spear','Scythe','RPG','Crossbow','Bow','Handgun','Spray','Energy Rifle','Grappler'}
+            addDropdown(ban,'autoban_first','first ban',weapons,'Riot Shield')
+            addDropdown(ban,'autoban_second','second ban',weapons,'Katana')
         end
         function tab:AddLeftGroupbox(value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = value038 }),value038)
-            __modV55BindNativeSection(group,value038)
+            __modV54NativeAutomation()
+            __modV56ESPSection()
             __modV24EffectsGroup()
             __modV50AutoMapUI()
             -- Auto Queue / Auto Loadout use the original native Misc controls only.
@@ -4927,6 +4969,8 @@ function Native.tab(captures)
                     end
                 end
             end
+            __modV54NativeAutomation()
+            __modV56ESPSection()
             __modV24EffectsGroup()
             __modV50AutoMapUI()
             return __modV46ManualRageSelector(__modV19GroupESP(group,value040))
@@ -4936,11 +4980,7 @@ function Native.tab(captures)
             return box
         end
         function tab:AddRightTabbox(value044)
-            local box=tab:AddTabbox({ Name = value044, Side = 2 })
-            if tostring(capture07.Text or ''):lower()=='misc' then
-                __modV55BindNativeTabs(box)
-            end
-            return box
+            return tab:AddTabbox({ Name = value044, Side = 2 })
         end
         function tab:Remove()
             table.clear(tab)
