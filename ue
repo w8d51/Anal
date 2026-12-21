@@ -141,6 +141,9 @@ local __modSilentBoot = __modLaunchedByAutoLoad
 local __modSilentFirstTogglePending = __modSilentBoot
 local __modSilentGuardActive = __modSilentBoot
 local __modSilentManualOverride = false
+-- v118: Once the player changes visibility, startup/config callbacks may
+-- update the Silent Load setting but must not override that UI decision.
+local __modSilentUserVisibilityChosen = false
 local __modSilentHotkeyToggle = false
 local __modSilentForceClose = false
 -- v111: The teleport flag is a runtime switch, not the saved Config value.
@@ -3152,7 +3155,9 @@ function Native.toggle(captures)
         if capture00.Idx=='auto_load_silent' then
             local function syncSilent(on)
                 __modWriteSilentFlag(on==true)
-                __modSilentGuardActive=(on==true and __modLaunchedByAutoLoad)
+                -- A late config restore must not undo a manual UI open/close.
+                __modSilentGuardActive=(on==true and __modLaunchedByAutoLoad
+                    and not __modSilentUserVisibilityChosen)
                 if __modSilentGuardActive then
                     __modSilentManualOverride=false
                     __modSilentFirstTogglePending=false
@@ -7305,8 +7310,32 @@ function Native.recovered33_Tw(captures)
                 end
             end
         end)
+        -- v117: Keep a deliberate close during initialization. Later config and
+        -- layout callbacks sometimes invoke Toggle() again and reopen the menu.
+        -- A hotkey or a fresh pointer/touch while hidden remains a user action.
+        local __modV117ClosedByUser=false
+        local __modV117HiddenPointerTime=-math.huge
+        capture02:GiveSignal(userInputService.InputBegan:Connect(function(input)
+            if not value015 and (input.UserInputType==Enum.UserInputType.Touch
+                or input.UserInputType==Enum.UserInputType.MouseButton1) then
+                __modV117HiddenPointerTime=os.clock()
+            end
+        end))
         function capture02:Toggle()
             if value016 then
+                return
+            end
+            local __modV117RequestedByHotkey=__modSilentHotkeyToggle==true
+            local __modV117RequestedByPointer=not value015
+                and os.clock()-__modV117HiddenPointerTime<=0.35
+            local __modV118UserRequest=__modV117RequestedByHotkey
+                or __modV117RequestedByPointer
+            if __modV117ClosedByUser and not value015
+                and not __modV117RequestedByHotkey
+                and not __modV117RequestedByPointer
+                and not __modSilentForceClose then
+                -- Ignore a delayed automatic open; do not consume the user's
+                -- saved menu state, nor interfere with normal manual toggles.
                 return
             end
             -- v72: skip the automatic first UI opening on teleport Auto Load.
@@ -7315,9 +7344,12 @@ function Native.recovered33_Tw(captures)
             -- Keep silent mode closed until a real keyboard toggle is requested.
             if __modSilentForceClose then
                 __modSilentForceClose=false
-            elseif __modSilentHotkeyToggle then
+            elseif __modV118UserRequest then
                 __modSilentHotkeyToggle=false
+                __modSilentUserVisibilityChosen=true
                 __modSilentManualOverride=true
+                __modSilentGuardActive=false
+                __modSilentBoot=false
                 __modSilentFirstTogglePending=false
             elseif __modSilentGuardActive and not __modSilentManualOverride then
                 return
@@ -7326,7 +7358,13 @@ function Native.recovered33_Tw(captures)
                 return
             end
 
+            local __modV117WasVisible=value015
             value015 = not value015
+            if __modV117WasVisible and not value015 and not __modSilentForceClose then
+                __modV117ClosedByUser=true
+            elseif value015 and (__modV117RequestedByHotkey or __modV117RequestedByPointer) then
+                __modV117ClosedByUser=false
+            end
             capture02.Toggled = value015
             capture04[3][capture04[2] ] = value015
 
@@ -498760,7 +498798,8 @@ do
     local lib=rawget(sharedEnv,'Library')
     if type(lib)=='table' then
         local opt=lib.Toggles and lib.Toggles.auto_load_silent
-        if __modLaunchedByAutoLoad and opt and opt.Value==true then
+        if __modLaunchedByAutoLoad and opt and opt.Value==true
+            and not __modSilentUserVisibilityChosen then
             __modSilentGuardActive=true
             __modSilentManualOverride=false
             __modSilentFirstTogglePending=false
@@ -498795,7 +498834,8 @@ end
 -- v72: ensure the menu stays closed after automatic resume even when a UI
 -- path bypasses the initial Toggle(). Never destroy the library or its controls:
 -- Config/ESP/etc. must continue running, and the hotkey must remain usable.
-if __modSilentBoot then
+if __modSilentBoot and not __modSilentUserVisibilityChosen
+    and not __modSilentManualOverride then
     local lib = rawget(sharedEnv,'Library')
     if type(lib)=='table' then
         local showing=false
