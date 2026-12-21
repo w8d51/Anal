@@ -27,17 +27,6 @@ end
 
 local arguments = table.pack(...)
 local sharedEnv = getgenv and getgenv() or _G
--- v64: shared guard for manual execution and teleport loader on the same server.
-local __modV64Job=tostring(game.PlaceId)..':'..tostring(game.JobId)
-local __modV64State=rawget(sharedEnv,'__MOD_V64_STARTUP_STATE')
-if type(__modV64State)=='table' and __modV64State.Job==__modV64Job then
-    if __modV64State.Status=='running' or __modV64State.Status=='ready' then
-        warn('[Mod v64] Duplicate startup prevented ('..tostring(__modV64State.Status)..')')
-        return __modV64State.Result
-    end
-end
-__modV64State={Job=__modV64Job,Status='running',Started=os.clock()}
-sharedEnv.__MOD_V64_STARTUP_STATE=__modV64State
 local __modLegacySourceFile = 'ModdedUnnamed/autoload_source.txt'
 if type(isfile)=='function' and type(delfile)=='function' then
     pcall(function() if isfile(__modLegacySourceFile) then delfile(__modLegacySourceFile) end end)
@@ -152,12 +141,10 @@ if not compiled or type(fn)~='function' then
 end
 env.__MOD_AUTOLOAD_RUNNING_JOB=job
 env.__MOD_AUTOLOAD_RESUME=true
-local ok,result=pcall(fn)
-if not ok or (type(result)=='table' and result.status=='error') then
-    warn('[Mod Auto Load] Startup failed: '..tostring(not ok and result or (result and result.error)))
+local ok,err=pcall(fn)
+if not ok then
+    warn('[Mod Auto Load] Startup failed: '..tostring(err))
     env.__MOD_AUTOLOAD_RUNNING_JOB=nil
-    env.__MOD_AUTOLOAD_BOOT_JOB=nil
-else
     env.__MOD_AUTOLOAD_BOOT_JOB=nil
 end
 ]==]
@@ -247,12 +234,8 @@ end
 local previous = rawget(sharedEnv, '繧ｨ繧､繝励繝ｫ繝輔?繝ｫ縺翫縺ｧ縺ｨ縺?縺悶縺ｾ縺')
 
 if type(previous) == 'table' and (previous.status == 'starting' or previous.status == 'entry_returned') then
-    -- Do not start a second VM while the previous copy is still initializing.
-    if previous.status == 'starting' and os.clock() - (previous.started or 0) > 180 then
-        warn('[Mod v64] Previous VM startup exceeded 180s; allowing recovery')
+    if previous.status == 'starting' and os.clock() - (previous.started or 0) > 45 then
     else
-        __modV64State.Status='ready'
-        __modV64State.Result=previous
         return previous
     end
 end
@@ -359,7 +342,6 @@ local function runApplication()
     end, traceback)
 
     if not ok then
-        __modV64State.Status='error'
         control.error = result
         __mue_stop('entry xpcall: ' .. tostring(result))
 
@@ -396,8 +378,6 @@ local function runApplication()
     end
 
     control.status = 'entry_returned'
-    __modV64State.Status='ready'
-    __modV64State.Result=control
     control.elapsed = os.clock() - control.started
 
     local applicationLibrary = rawget(sharedEnv, 'Library')
@@ -409,9 +389,6 @@ local function runApplication()
             end
             __mue_stop('active ScreenGui.Destroying')
             control.status = 'unloaded'
-            if sharedEnv.__MOD_V64_STARTUP_STATE==__modV64State then
-                __modV64State.Status='unloaded'
-            end
 
             if heartbeatConnection then
                 heartbeatConnection:Disconnect()
@@ -1984,10 +1961,9 @@ function Native.configuration(captures)
                     local epoch = state.generation
                     local started = os.clock()
                     local applied, checked = 0, 0
-                    -- v63: process more ready controls per frame while retaining a
-                    -- strict CPU-time limit; callbacks remain the natural bottleneck.
-                    while state.cursor <= #items and applied < 64 and checked < 768
-                        and os.clock()-started < 0.007 do
+                    -- Short, predictable batches keep callback-heavy options responsive.
+                    while state.cursor <= #items and applied < 28 and checked < 256
+                        and os.clock()-started < 0.003 do
                         if epoch ~= state.generation then break end
                         local item = items[state.cursor]
                         state.cursor += 1
@@ -2021,7 +1997,7 @@ function Native.configuration(captures)
                         end
                         state.items=pending
                         state.cursor=1
-                        if #pending>0 then task.wait(0.025) end
+                        if #pending>0 then task.wait(0.08) end
                     end
                     if #state.items==0 then break end
                     runService.Heartbeat:Wait()
@@ -2095,7 +2071,7 @@ function Native.configuration(captures)
                 if catalog and catalog.type=='Input' and type(catalog.text)=='string' then
                     local epoch=configLoadState.generation
                     task.spawn(function()
-                        for _,delaySeconds in ipairs({0.35, 0.75, 1.5, 2.5}) do
+                        for _,delaySeconds in ipairs({0.75, 2.5, 5.0, 9.0}) do
                             task.wait(delaySeconds)
                             if control.stopped or configLoadState.generation~=epoch then return end
                             local field=options[cosmeticDataId]
@@ -4956,12 +4932,43 @@ function Native.tab(captures)
         end
         -- v54: Recovered layout/flags from Idk(3).txt.
         -- The v51 Automation proxy was not the original UI, and used a wrong Loadout flag.
-        -- v60: retain the original Auto Queue / Auto Loadout controls and behavior
-        -- from v32. Do not manufacture parallel toggles or call v54 UI injection.
-        -- v61: use v32's original native Auto Ban controls and handlers.
-        -- No replacement Auto Ban group or duplicate flags.
+        local function __modV54NativeAutomation()
+            local pageName=tostring(capture07.Text or ''):lower()
+            if pageName~='misc' and pageName~='miscellaneous' then return end
+            if tab.__modV54NativeAutomation then return end
+            tab.__modV54NativeAutomation=true
+            local existingT=capture01.Toggles or {}
+            local existingO=capture01.Options or {}
+            local function addToggle(section,id,text)
+                if existingT[id] then return end
+                section:AddToggle(id,{Text=text,Default=false})
+            end
+            local function addDropdown(section,id,text,values,default)
+                if existingO[id] then return end
+                section:AddDropdown(id,{Text=text,Values=values,Default=default})
+            end
+            local function addSlider(section,id,text,default,min,max)
+                if existingO[id] then return end
+                section:AddSlider(id,{Text=text,Default=default,Min=min,Max=max,Rounding=1,Compact=true})
+            end
+            -- These IDs and placements are from the real original source (not proxy callbacks).
+            local loadout=tab:AddGroupbox({Side=1,Name='loadout'})
+            addToggle(loadout,'auto_select_enabled','auto select')
+            local automation=tab:AddTabbox({Name='Automation',Side=2})
+            local queue=automation:AddTab('auto queue')
+            addToggle(queue,'auto_queue_enabled','enabled')
+            addDropdown(queue,'auto_queue_mode','Game Mode',
+                {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
+            local ban=automation:AddTab('auto ban')
+            addToggle(ban,'autoban_maps','ban random map')
+            addSlider(ban,'autoban_map_delay','map ban delay',0,0,5)
+            local weapons={'Riot Shield','Katana','Knife','Shotgun','Assault Rifle','Sniper','Revolver','Uzi','Shorty','Fists','Maul','Spear','Scythe','RPG','Crossbow','Bow','Handgun','Spray','Energy Rifle','Grappler'}
+            addDropdown(ban,'autoban_first','first ban',weapons,'Riot Shield')
+            addDropdown(ban,'autoban_second','second ban',weapons,'Katana')
+        end
         function tab:AddLeftGroupbox(value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = value038 }),value038)
+            __modV54NativeAutomation()
             __modV56ESPSection()
             __modV24EffectsGroup()
             __modV50AutoMapUI()
@@ -4988,6 +4995,7 @@ function Native.tab(captures)
                     end
                 end
             end
+            __modV54NativeAutomation()
             __modV56ESPSection()
             __modV24EffectsGroup()
             __modV50AutoMapUI()
@@ -496305,122 +496313,146 @@ local function __modV53EarlyRoundRage()
         lib.ScreenGui.Destroying:Connect(function() enabled=false;detach() end)
     end
 end
-local __v53_round_ok,__v53_round_error=true,nil -- v62 diagnostic: do not force-toggle Rage on round start
+local __v53_round_ok,__v53_round_error=pcall(__modV53EarlyRoundRage)
 if not __v53_round_ok then warn('[Mod Early Round Rage] '..tostring(__v53_round_error)) end
 
 
--- v50: Auto Map, mirrors Solix vote selection when a map ballot is displayed.
-local function __modV50AutoMapRuntime()
-    -- v60: vote from the actual Duel vote state, not rendered TextLabels.
-    -- Retains the v50 UI and flags for existing config compatibility.
+-- v60: Auto Map vote fix. Uses the game's live VoteOptions/Type if available;
+-- falls back to visible map ballot entries, without relying on English Vote/Map labels.
+local function __modV60AutoMapRuntime()
     local env=(getgenv and getgenv()) or _G
+    local rs=game:GetService('ReplicatedStorage')
     local players=game:GetService('Players')
-    local storage=game:GetService('ReplicatedStorage')
-    local player=players.LocalPlayer
-    if not player then return end
-    local previous=rawget(env,'__MOD_V50_AUTOMAP_RUNTIME')
-    if type(previous)=='table' and type(previous.Stop)=='function' then pcall(previous.Stop) end
-    local rt={Alive=true,Enabled=false,Map='Default',LastVoteKey=nil,LastAttempt=0,
-        Controller=nil,ControllerModule=nil,CurrentDuel=nil,Signal=nil,Connections={}}
+    local lp=players.LocalPlayer
+    if not lp then return end
+    local old=rawget(env,'__MOD_V50_AUTOMAP_RUNTIME')
+    if type(old)=='table' and type(old.Stop)=='function' then pcall(old.Stop) end
+    local rt={Alive=true,Enabled=false,Map='Default',LastKey=nil,LastAttempt=0,LastPoll=0,LastGC=0,CacheDuel=nil}
     env.__MOD_V50_AUTOMAP_RUNTIME=rt
-
-    local function getDuel()
-        local scripts=player:FindFirstChild('PlayerScripts')
-        local controllers=scripts and scripts:FindFirstChild('Controllers')
-        local module=controllers and controllers:FindFirstChild('DuelController')
-        if not module or not module:IsA('ModuleScript') then return nil end
-        if rt.ControllerModule~=module then
-            rt.ControllerModule=module
-            rt.Controller=nil
-            local ok,controller=pcall(require,module)
-            if ok and type(controller)=='table' then rt.Controller=controller end
+    local function voteRemote()
+        local r=rs:FindFirstChild('Remotes')
+        local d=r and r:FindFirstChild('Duels')
+        local v=d and d:FindFirstChild('Vote')
+        if v and v:IsA('RemoteEvent') then return v end
+    end
+    local function getDuelsData()
+        local d=rt.CacheDuel
+        if type(d)=='table' then
+            local ok,opts,typ=pcall(function() return d.VoteOptions,d.VoteOptionsType end)
+            if ok and type(opts)=='table' and type(typ)=='string' and #opts>0 then return opts,typ,d end
         end
-        local ctrl=rt.Controller
-        if type(ctrl)~='table' then return nil end
-        if type(ctrl.GetDuel)=='function' then
-            local ok,duel=pcall(ctrl.GetDuel,ctrl,player)
-            if ok and type(duel)=='table' and type(duel.Get)=='function' then return duel end
-        end
-        local current=ctrl.CurrentObject
-        if type(current)=='table' then
-            if type(current.Get)=='function' then return current end
-            if type(current.ClientDuel)=='table' and type(current.ClientDuel.Get)=='function' then
-                return current.ClientDuel
+        -- Prefer already-loaded game controller state; throttle heap lookup heavily.
+        if type(getgc)~='function' or os.clock()-rt.LastGC<2 then return nil end
+        rt.LastGC=os.clock()
+        local ok,objects=pcall(getgc,true)
+        if not ok or type(objects)~='table' then return nil end
+        local count=0
+        for _,obj in ipairs(objects) do
+            count+=1
+            if count>180000 then break end
+            if type(obj)=='table' then
+                local good,opts,typ=pcall(function() return rawget(obj,'VoteOptions'),rawget(obj,'VoteOptionsType') end)
+                if good and type(opts)=='table' and (typ=='Maps' or typ=='Map') and #opts>0 then
+                    rt.CacheDuel=obj
+                    return opts,typ,obj
+                end
             end
         end
-        return nil
     end
-    local function getVoteRemote()
-        local remotes=storage:FindFirstChild('Remotes')
-        local duels=remotes and remotes:FindFirstChild('Duels')
-        local vote=duels and duels:FindFirstChild('Vote')
-        return vote and vote:IsA('RemoteEvent') and vote or nil
-    end
-    local function read(duel,key)
-        if type(duel)~='table' or type(duel.Get)~='function' then return nil end
-        local ok,val=pcall(duel.Get,duel,key)
-        return ok and val or nil
-    end
-    local function vote()
-        if not rt.Alive or not rt.Enabled or rt.Map=='Default' then return end
-        local duel=getDuel()
-        if not duel then rt.LastVoteKey=nil;return end
-        local optionType=read(duel,'VoteOptionsType')
-        if optionType~='Maps' then rt.LastVoteKey=nil;return end
-        local options=read(duel,'VoteOptions')
-        if type(options)~='table' or next(options)==nil then rt.LastVoteKey=nil;return end
-        local picked=nil
-        local values={}
-        for k,opt in pairs(options) do
-            local value=type(opt)=='table' and opt.Name or opt
-            if type(value)=='string' then
-                values[#values+1]=value
-                if value==rt.Map then picked=value end
+    local function choiceVisible()
+        local gui=lp:FindFirstChildOfClass('PlayerGui')
+        if not gui then return false end
+        local count=0
+        for _,item in ipairs(gui:GetDescendants()) do
+            count+=1
+            if count>6000 then break end
+            if (item:IsA('TextLabel') or item:IsA('TextButton')) and tostring(item.Text or '')==rt.Map then
+                local node=item
+                local visible=true
+                local inVote=false
+                while node and node~=gui do
+                    if node:IsA('GuiObject') and not node.Visible then visible=false;break end
+                    if node:IsA('ScreenGui') and not node.Enabled then visible=false;break end
+                    local name=tostring(node.Name):lower()
+                    if name:find('vote',1,true) or name:find('voting',1,true) or name:find('map',1,true) or name:find('option',1,true) then inVote=true end
+                    node=node.Parent
+                end
+                if visible and node==gui and inVote then
+                    local container=item.Parent
+                    return true,tostring(container),item
+                end
             end
         end
-        if not picked then rt.LastVoteKey=nil;return end
-        local remote=getVoteRemote()
-        if not remote then return end
-        table.sort(values)
-        local signature=tostring(duel)..'|'..table.concat(values,';')..'|'..rt.Map
-        local now=os.clock()
-        if rt.LastVoteKey==signature and now-rt.LastAttempt<3 then return end
-        rt.LastVoteKey=signature
-        rt.LastAttempt=now
-        local ok,err=pcall(remote.FireServer,remote,picked)
-        if not ok then
-            rt.LastVoteKey=nil
-            warn('[Mod Auto Map] Vote failed: '..tostring(err))
+        return false
+    end
+    local function selectedOption(options,map)
+        if type(options)~='table' then return nil end
+        for _,entry in ipairs(options) do
+            local name=entry
+            if type(entry)=='table' then name=entry.Name end
+            if name==map then return name end
+        end
+    end
+    local function syncConfig()
+        local toggles=rawget(env,'Toggles')
+        local options=rawget(env,'Options')
+        if type(toggles)=='table' and toggles.mod_v50_auto_map_enabled then
+            local val=toggles.mod_v50_auto_map_enabled.Value
+            if type(val)=='boolean' then rt.Enabled=val end
+        end
+        if type(options)=='table' and options.mod_v50_auto_map_selected then
+            local val=options.mod_v50_auto_map_selected.Value
+            if type(val)=='string' and val~='' then rt.Map=val end
         end
     end
     function rt.Set(field,value)
-        if field=='enabled' then rt.Enabled=value==true
-        elseif field=='map' and type(value)=='string' then rt.Map=value end
-        rt.LastVoteKey=nil
+        if field=='enabled' then rt.Enabled=value==true end
+        if field=='map' and type(value)=='string' then rt.Map=value end
+        rt.LastKey=nil
     end
     function rt.Stop()
-        if not rt.Alive then return end
         rt.Alive=false
         if env.__MOD_V50_AUTOMAP_RUNTIME==rt then env.__MOD_V50_AUTOMAP_RUNTIME=nil end
         if env.__MOD_V50_AUTOMAP_SET==rt.Set then env.__MOD_V50_AUTOMAP_SET=nil end
     end
     env.__MOD_V50_AUTOMAP_SET=rt.Set
-    local toggles=rawget(env,'Toggles')
-    local options=rawget(env,'Options')
-    if type(toggles)=='table' and toggles.mod_v50_auto_map_enabled then
-        rt.Set('enabled',toggles.mod_v50_auto_map_enabled.Value)
-    end
-    if type(options)=='table' and options.mod_v50_auto_map_selected then
-        rt.Set('map',options.mod_v50_auto_map_selected.Value)
+    syncConfig()
+    local function step()
+        if not rt.Enabled or rt.Map=='Default' or rt.Map=='' then return end
+        local remote=voteRemote()
+        if not remote then return end
+        local options,kind,duel=getDuelsData()
+        local selected=nil
+        local identity=nil
+        if options then
+            if kind~='Maps' and kind~='Map' then return end
+            selected=selectedOption(options,rt.Map)
+            if not selected then rt.LastKey=nil;return end
+            local parts={}
+            for i,v in ipairs(options) do
+                parts[i]=type(v)=='table' and tostring(v.Name) or tostring(v)
+            end
+            identity=tostring(duel)..':'..table.concat(parts,',')
+        else
+            local found,signature=choiceVisible()
+            if not found then rt.LastKey=nil;return end
+            selected=rt.Map
+            identity=tostring(signature)
+        end
+        local now=os.clock()
+        local key=tostring(game.JobId)..'|'..tostring(selected)..'|'..identity
+        if rt.LastKey==key and now-rt.LastAttempt<3 then return end
+        rt.LastKey=key
+        rt.LastAttempt=now
+        pcall(function() remote:FireServer(selected) end)
     end
     task.spawn(function()
+        local lastSync=0
         while rt.Alive do
-            local ok,err=pcall(vote)
-            if not ok and not rt.Warned then
-                rt.Warned=true
-                warn('[Mod Auto Map] Vote logic error: '..tostring(err))
-            end
-            task.wait(rt.Enabled and 0.2 or 1.0)
+            local now=os.clock()
+            if now-lastSync>0.5 then syncConfig();lastSync=now end
+            pcall(step)
+            task.wait(rt.Enabled and 0.3 or 1)
         end
     end)
     local lib=rawget(env,'Library')
@@ -496428,9 +496460,8 @@ local function __modV50AutoMapRuntime()
         lib.ScreenGui.Destroying:Connect(function() rt.Stop() end)
     end
 end
-
-local __v50_map_ok,__v50_map_err=true,nil -- v62 diagnostic: suspend automatic map vote remote calls
-if not __v50_map_ok then warn("[Mod Auto Map] "..tostring(__v50_map_err)) end
+local __mod_v60_ok,__mod_v60_err=pcall(__modV60AutoMapRuntime)
+if not __mod_v60_ok then warn('[Mod Auto Map v60] '..tostring(__mod_v60_err)) end
 
 
 -- v58: Manipulation is independent of other feature toggles/options.
