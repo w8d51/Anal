@@ -5061,7 +5061,12 @@ function Native.tab(captures)
             if not __modV66Misc() or not tostring(name or ''):lower():find('loadout',1,true) then return end
             if group.__modV66Loadout then return end
             group.__modV66Loadout=true
-            -- Keep the existing 'auto select' / Auto Loadout on-off row intact.
+            -- v77: the original UI adds its auto-select toggle *after* creating
+            -- this group. Install dropdowns only AFTER that original toggle row.
+            local injected=false
+            local function appendLoadoutDropdowns()
+                if injected then return end
+                injected=true
             __modV66Bind(group,'auto_select_Primary','Primary','dropdown',
                 {'Assault Rifle','Burst Rifle','Shotgun','Sniper','Bow','Crossbow','RPG','Energy Rifle','Minigun','Flamethrower','Paintball Gun','Wildcat','Gunblade'},'Assault Rifle')
             __modV66Bind(group,'auto_select_Secondary','Secondary','dropdown',
@@ -5070,6 +5075,22 @@ function Native.tab(captures)
                 {'Knife','Katana','Fists','Scythe','Spear','Riot Shield','Maul','Chainsaw','Battle Axe','Trowel','Glast Shard'},'Knife')
             __modV66Bind(group,'auto_select_Utility','Utility','dropdown',
                 {'Grenade','Flashbang','Smoke Grenade','Molotov','Medkit','Grappler','Jump Pad','Satchel','War Horn','Freeze Ray','Elixir','Subspace Tripmine'},'Grenade')
+            end
+            local originalToggle=group.AddToggle
+            if type(originalToggle)=='function' then
+                group.AddToggle=function(self,id,settings)
+                    local result=originalToggle(self,id,settings)
+                    if id=='auto_select_enabled' then
+                        appendLoadoutDropdowns()
+                    end
+                    return result
+                end
+            end
+            -- Fallback for builds where Config already created the toggle in a
+            -- separate path. Avoid injecting before synchronous native UI setup.
+            task.defer(function()
+                if not injected then appendLoadoutDropdowns() end
+            end)
         end
         local function __modV66Queue()
             if not __modV66Misc() or tab.__modV66Queue then return end
@@ -494991,6 +495012,8 @@ local function __modModeController()
                 end
             end
         end
+        -- Do not carry an old Bait destination into native Rage/Void or God Mode.
+        env.__MOD_VOID_BAIT=nil
         active=name
         env.__MOD_ACTIVE_MODE=name
         if name=='god' then
@@ -495204,7 +495227,9 @@ local function __modModeController()
         end
     end
     local function baitStep()
-        if active~='bait' or not (toggle('bait') and toggle('bait').Value) then return end
+        if active~='bait' or env.__MOD_ACTIVE_MODE~='bait'
+            or not (toggle('bait') and toggle('bait').Value)
+            or isOn('rage') or isOn('god') then return end
         local char=me.Character
         local root=char and char:FindFirstChild('HumanoidRootPart')
         local hum=char and char:FindFirstChildOfClass('Humanoid')
@@ -495241,15 +495266,17 @@ local function __modModeController()
         local gap=bodyClearance(char,root,frame)
         local final=Vector3.new(point.X,floor+gap,point.Z)
         if touchesDanger(final,math.min(gap+2,11)) then return end
+        if active~='bait' or env.__MOD_ACTIVE_MODE~='bait'
+            or isOn('rage') or isOn('god') then return end
         root.CFrame=makeBaitFrame(final)
         root.AssemblyLinearVelocity=Vector3.zero
         root.AssemblyAngularVelocity=Vector3.zero
     end
 
     local connections = {}
-    connections[#connections+1]=RunService.Heartbeat:Connect(baitStep)
+    -- RenderStep is the single position writer; duplicating it on Heartbeat
+    -- can produce two unrelated teleports in one visual frame.
     local renderName='ModBaitingRenderStep'
-    pcall(function() RunService:UnbindFromRenderStep('ModOokiiMultiPhaseTP') end)
     pcall(function() RunService:UnbindFromRenderStep(renderName) end)
     RunService:BindToRenderStep(renderName,Enum.RenderPriority.Camera.Value-1,baitStep)
     env.__YUREI_BAIT_SET=function(value)
@@ -495270,155 +495297,12 @@ local function __modModeController()
     end
 end
 
+-- v76: Rage and its Void logic are owned solely by the original virtualized
+-- controller (matching the uploaded mod(4).txt native implementation).
+-- A second local CFrame follower is deliberately not installed: it can fight
+-- with the native Rage target/void movement and the Bait controller.
 local function __modRageAttackStick()
-    local env=(getgenv and getgenv()) or _G
-    local Players=game:GetService('Players')
-    local RunService=game:GetService('RunService')
-    local me=Players.LocalPlayer
-    if not me then return end
-    local active=true
-    local ownRoot, ownSignal, targetRoot, targetPlayer, targetSignal
-    local lastNative, lastPulse, cachedOffset, expiry, applying=nil, 0, nil, 0, false
-    local records={}
-    local clock=os.clock
-    local renderName='ModKiciaAttackTP_'..tostring(me.UserId)
-    local function rageEnabled()
-        if not active or env.__MOD_ACTIVE_MODE~='rage' then return false end
-        local toggles=rawget(env,'Toggles')
-        local rage=type(toggles)=='table' and rawget(toggles,'ragebot_enabled')
-        if not (rage and rage.Value==true) then return false end
-        local opts=rawget(env,'Options')
-        local picker=type(opts)=='table' and rawget(opts,'ragebot_keybind')
-        if picker and type(picker.GetState)=='function' then
-            local ok,value=pcall(picker.GetState,picker)
-            if ok and value~=true then return false end
-        end
-        return true
-    end
-    local function enemyRoot(p)
-        if not p or p==me or p.Parent~=Players then return nil end
-        local c=p.Character
-        local h=c and c:FindFirstChildOfClass('Humanoid')
-        local r=c and c:FindFirstChild('HumanoidRootPart')
-        if not (h and h.Health>0 and r and r.Parent) then return nil end
-        local a,b=me:GetAttribute('TeamID'),p:GetAttribute('TeamID')
-        if a~=nil and b~=nil and a==b then return nil end
-        if a==nil and me.Team and p.Team and me.Team==p.Team then return nil end
-        local ownEnv=me.Character and me.Character:GetAttribute('EnvironmentID')
-        local otherEnv=c:GetAttribute('EnvironmentID')
-        if ownEnv~=nil and otherEnv~=nil and ownEnv~=otherEnv then return nil end
-        return r
-    end
-    local function playerMoving()
-        local char=me.Character
-        local hum=char and char:FindFirstChildOfClass('Humanoid')
-        if not hum then return false end
-        local state=hum:GetState()
-        if state==Enum.HumanoidStateType.Jumping or state==Enum.HumanoidStateType.Freefall
-            or state==Enum.HumanoidStateType.Climbing or state==Enum.HumanoidStateType.Swimming then
-            return true
-        end
-        return hum.MoveDirection.Magnitude>0.08
-    end
-    local function release()
-        if targetSignal then targetSignal:Disconnect();targetSignal=nil end
-        targetRoot,targetPlayer,cachedOffset=nil,nil,nil
-        expiry=0
-        env.__MOD_RAGE_STICK_ACTIVE=false
-    end
-    local function follow()
-        if applying or not targetRoot then return end
-        if clock()>expiry or not rageEnabled() or playerMoving() then release(); return end
-        local root=ownRoot
-        local part=enemyRoot(targetPlayer)
-        if not root or not root.Parent or part~=targetRoot or not cachedOffset then release();return end
-        local humanoid=root.Parent:FindFirstChildOfClass('Humanoid')
-        if not humanoid or humanoid.Health<=0 then release();return end
-        local tcf=part.CFrame
-        local desired=tcf*cachedOffset
-        local limit=workspace.FallenPartsDestroyHeight
-        if type(limit)=='number' and limit==limit and desired.Position.Y<=limit+7 then release();return end
-        if (desired.Position-root.Position).Magnitude>75 then release();return end
-        applying=true
-        env.__MOD_RAGE_STICK_ACTIVE=true
-        local ok=pcall(function()
-            root.CFrame=desired
-        end)
-        applying=false
-        if not ok then release() end
-    end
-    local function selectAt(position)
-        local nearest,nearDist=nil,10
-        for _,p in ipairs(Players:GetPlayers()) do
-            local r=enemyRoot(p)
-            if r then
-                local d=(r.Position-position).Magnitude
-                if d<nearDist then nearest,nearDist=p,d end
-            end
-        end
-        return nearest
-    end
-    local function nativeMovement()
-        if applying or not ownRoot or not ownRoot.Parent then return end
-        local cf=ownRoot.CFrame
-        local previous=lastNative
-        lastNative=cf
-        if not rageEnabled() then release();return end
-        if not previous then return end
-        local displacement=(cf.Position-previous.Position).Magnitude
-        if playerMoving() then release();return end
-        if displacement<3.5 or displacement>150 then return end
-        local now=clock()
-        if now-lastPulse<0.012 then return end
-        local selected=selectAt(cf.Position)
-        if not selected then return end
-        local r=enemyRoot(selected)
-        if not r then return end
-        lastPulse=now
-        env.__MOD_RAGE_ATTACK_UNTIL=now+0.27
-        if r~=targetRoot then
-            release()
-            targetRoot=r
-            targetPlayer=selected
-            targetSignal=r:GetPropertyChangedSignal('CFrame'):Connect(follow)
-        end
-        cachedOffset=r.CFrame:ToObjectSpace(cf)
-        expiry=now+0.19
-    end
-    local function bindOwn()
-        local character=me.Character
-        local r=character and character:FindFirstChild('HumanoidRootPart')
-        if r==ownRoot then return end
-        if ownSignal then ownSignal:Disconnect();ownSignal=nil end
-        release()
-        ownRoot=r
-        lastNative=r and r.CFrame or nil
-        if r then ownSignal=r:GetPropertyChangedSignal('CFrame'):Connect(nativeMovement) end
-    end
-    records[#records+1]=me.CharacterAdded:Connect(function() task.defer(bindOwn) end)
-    records[#records+1]=me.CharacterRemoving:Connect(function()
-        if ownSignal then ownSignal:Disconnect();ownSignal=nil end
-        ownRoot=nil;lastNative=nil;release()
-    end)
-    local function tick()
-        if not active then return end
-        if not ownRoot or not ownRoot.Parent then bindOwn() end
-        if targetRoot then follow() end
-    end
-    records[#records+1]=RunService.Heartbeat:Connect(tick)
-    bindOwn()
-    local function cleanup()
-        if not active then return end
-        active=false
-        if ownSignal then ownSignal:Disconnect();ownSignal=nil end
-        release()
-        for _,c in ipairs(records) do pcall(function() c:Disconnect() end) end
-        pcall(function() RunService:UnbindFromRenderStep(renderName) end)
-    end
-    local library=rawget(env,'Library')
-    if type(library)=='table' and typeof(library.ScreenGui)=='Instance' then
-        library.ScreenGui.Destroying:Connect(cleanup)
-    end
+    return false
 end
 
 local function __yokai_install_native_firerate()
@@ -495653,6 +495537,8 @@ local function __modInstallSolixBait()
         local bait=type(toggles)=='table' and rawget(toggles,'mod_rage_god_bait')
         if not (bait and bait.Value==true) then return nil end
         local active=rawget(env,'__MOD_ACTIVE_MODE')
+        local directBait=type(toggles)=='table' and rawget(toggles,'yurei_baiting')
+        if directBait and directBait.Value==true then return nil end
         if active~='rage' and active~='god' then return nil end
         local picker=type(opts)=='table' and rawget(opts,'mod_bait_mode')
         local style=picker and picker.Value or 'Classic'
@@ -495743,10 +495629,11 @@ local function __modInstallSolixBait()
         end
         env.__MOD_VOID_BAIT={mode=mode,position=selectedAnchor,untilTime=now+0.05}
     end
+    -- The supplemental pulse only maintains one Heartbeat timer.
+    -- A second RenderStep timer raced the mode handoff and recreated stale state.
     local c=RunService.Heartbeat:Connect(tick)
     local renderName='ModSolixBaitRender'
     pcall(function() RunService:UnbindFromRenderStep(renderName) end)
-    RunService:BindToRenderStep(renderName,Enum.RenderPriority.Character.Value+1,tick)
     local lib=rawget(env,'Library')
     if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
         lib.ScreenGui.Destroying:Connect(function()
