@@ -27,11 +27,41 @@ end
 
 local arguments = table.pack(...)
 local sharedEnv = getgenv and getgenv() or _G
+-- v62: minimal startup diagnostics, records only the phase / error (no account data).
+local __modV62LogPath = 'ModdedUnnamed/boot_diagnostic.txt'
+local function __modV62BootPhase(phase)
+    local line = '[Mod boot v62] ' .. tostring(phase)
+    warn(line)
+    if type(writefile)=='function' then
+        pcall(function()
+            if type(makefolder)=='function' then makefolder('ModdedUnnamed') end
+            writefile(__modV62LogPath, line)
+        end)
+    end
+end
+__modV62BootPhase('start')
+local __modV62Players = game:GetService('Players')
+local __modV62LP = __modV62Players.LocalPlayer
+if __modV62LP then
+    pcall(function()
+        __modV62LP.OnTeleport:Connect(function(state)
+            __modV62BootPhase('OnTeleport: '..tostring(state))
+        end)
+    end)
+end
+pcall(function()
+    local gs = game:GetService('GuiService')
+    gs.ErrorMessageChanged:Connect(function(message)
+        if type(message)=='string' and #message>0 then
+            __modV62BootPhase('Roblox error: '..message:sub(1,180))
+        end
+    end)
+end)
 -- v61: don't start a second 14MB VM if the loader and manual execution overlap.
 local __modV61Job=tostring(game.PlaceId)..':'..tostring(game.JobId)
 local __modV61Active=rawget(sharedEnv,'__MOD_V61_STARTUP')
 if type(__modV61Active)=='table' and __modV61Active.Job==__modV61Job
-    and (__modV61Active.Status=='loading' or __modV61Active.Status=='ready') then
+    and (__modV61Active.Status=='ready' or (__modV61Active.Status=='loading' and os.clock()-(tonumber(__modV61Active.Started) or 0)<90)) then
     warn('[Mod v61] Duplicate start skipped: '..tostring(__modV61Active.Status))
     return __modV61Active.Result
 end
@@ -4978,7 +5008,7 @@ function Native.tab(captures)
         end
         function tab:AddLeftGroupbox(value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = value038 }),value038)
-            __modV54NativeAutomation()
+            -- v62: native Automation / loadout UI already exists; do not build duplicate controls.
             __modV56ESPSection()
             __modV24EffectsGroup()
             __modV50AutoMapUI()
@@ -5005,7 +5035,7 @@ function Native.tab(captures)
                     end
                 end
             end
-            __modV54NativeAutomation()
+            -- v62: native Automation / loadout UI already exists; do not build duplicate controls.
             __modV56ESPSection()
             __modV24EffectsGroup()
             __modV50AutoMapUI()
@@ -496222,7 +496252,9 @@ local function __modAntiCounterFollow()
     end
 end
 
+__modV62BootPhase('runApplication: begin')
 local result = runApplication()
+__modV62BootPhase('runApplication: complete')
 if sharedEnv.__MOD_V61_STARTUP==__modV61State then
     __modV61State.Status='ready'
     __modV61State.Result=result
@@ -496453,7 +496485,7 @@ local function __modV60AutoMapRuntime()
             local now=os.clock()
             if now-lastSync>0.5 then syncConfig();lastSync=now end
             pcall(step)
-            task.wait(rt.Enabled and 0.3 or 1)
+            task.wait(rt.Enabled and 1.5 or 2)
         end
     end)
     local lib=rawget(env,'Library')
@@ -496461,8 +496493,13 @@ local function __modV60AutoMapRuntime()
         lib.ScreenGui.Destroying:Connect(function() rt.Stop() end)
     end
 end
-local __mod_v60_ok,__mod_v60_err=pcall(__modV60AutoMapRuntime)
-if not __mod_v60_ok then warn('[Mod Auto Map v60] '..tostring(__mod_v60_err)) end
+-- v65: start Auto Map after startup/config settles, rather than during VM return.
+-- Preserve the setting and vote logic; only its scheduler changes.
+task.delay(8, function()
+    if control.stopped then return end
+    local ok,err=pcall(__modV60AutoMapRuntime)
+    if not ok then warn('[Mod Auto Map v65] '..tostring(err)) end
+end)
 
 
 -- v58: Manipulation is independent of other feature toggles/options.
@@ -496565,8 +496602,29 @@ local function __modV57ManipulationHeadRay()
         library.ScreenGui.Destroying:Connect(function() state.enabled=false end)
     end
 end
-local __v57ok,__v57err=pcall(__modV57ManipulationHeadRay)
-if not __v57ok then warn('[mod v57] Manipulation ray hook: '..tostring(__v57err)) end
+-- v65: defer installation of the global Raycast hook until after initialization.
+-- It is experimental and can interfere with the game's other Raycast handlers.
+-- An auto-loaded Manipulation setting does not immediately install it during startup.
+task.spawn(function()
+    task.wait(8)
+    if control.stopped then return end
+    local env=(type(getgenv)=='function' and getgenv()) or _G
+    local t=rawget(env,'Toggles')
+    local manip=type(t)=='table' and t.silent_manipulation
+    if not manip then return end
+    local didInstall=false
+    local previous=manip.Value==true
+    while not control.stopped and not didInstall do
+        local now=manip.Value==true
+        if now and not previous then
+            local ok,err=pcall(__modV57ManipulationHeadRay)
+            if not ok then warn('[Mod v65] Manipulation hook: '..tostring(err)) end
+            didInstall=true
+        end
+        previous=now
+        task.wait(0.4)
+    end
+end)
 
 __modRestoreAutoToggle()
 __modAutoSourceReady()
@@ -497151,6 +497209,7 @@ local __mobile_ok, __mobile_err = pcall(__yokai_install_mobile_fly)
 if not __mobile_ok then warn("[Mobile Fly] Setup failed:", __mobile_err) end
 local __fire_ok, __fire_err = pcall(__yokai_install_native_firerate)
 if not __fire_ok then warn('[Yokai Fire Rate] Install failed:', __fire_err) end
+__modV62BootPhase('poststartup: complete')
 return result
 
 ]====]
