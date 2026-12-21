@@ -104,7 +104,37 @@ local function __modWriteSilentFlag(on)
         end)
     end)
 end
-local __modSilentBoot = rawget(sharedEnv,'__MOD_AUTOLOAD_RESUME')==true or __modReadSilentFlag()
+-- v101: Read the selected autoload profile's Silent Load option before rendering
+-- the window. A config loaded later must not cause a visible flash.
+local function __modSilentFromSelectedConfig()
+    if type(readfile)~='function' or type(isfile)~='function' then return false end
+    local http=game:GetService('HttpService')
+    for _,folder in ipairs({'unnamed','Unnamed','UNNAMED','modified unnamed'}) do
+        local autoload=folder..'/settings/autoload.txt'
+        local okName,name=pcall(function()
+            if not isfile(autoload) then return nil end
+            return tostring(readfile(autoload)):match('^%s*(.-)%s*$')
+        end)
+        if okName and type(name)=='string' and name~='' and not name:find('[/\\]') then
+            local path=folder..'/settings/'..name..'.json'
+            local ok,active=pcall(function()
+                if not isfile(path) then return false end
+                local parsed=http:JSONDecode(readfile(path))
+                if type(parsed)~='table' or type(parsed.objects)~='table' then return false end
+                for _,entry in pairs(parsed.objects) do
+                    if type(entry)=='table' and entry.idx=='auto_load_silent' then
+                        return entry.value==true
+                    end
+                end
+                return false
+            end)
+            if ok then return active==true end
+        end
+    end
+    return false
+end
+local __modSilentBoot = rawget(sharedEnv,'__MOD_AUTOLOAD_RESUME')==true
+    or __modReadSilentFlag() or __modSilentFromSelectedConfig()
 local __modSilentFirstTogglePending = __modSilentBoot
 local __modSilentGuardActive = __modSilentBoot
 local __modSilentManualOverride = false
@@ -2040,8 +2070,8 @@ function Native.configuration(captures)
                     -- v68: finish light config entries faster, without a long
                     -- uninterrupted burst on slower mobile clients. The time budget
                     -- is absolute, so costly SetValue callbacks yield promptly.
-                    while state.cursor <= #items and applied < 42 and checked < 320
-                        and os.clock()-started < 0.0042 do
+                    while state.cursor <= #items and applied < 72 and checked < 480
+                        and os.clock()-started < 0.0065 do
                         if epoch ~= state.generation then break end
                         local item = items[state.cursor]
                         state.cursor += 1
@@ -2078,7 +2108,7 @@ function Native.configuration(captures)
                         -- UI controls that aren't yet registered must not be scanned
                         -- on every Heartbeat (a major source of local character jitter).
                         if #pending>0 then
-                            task.wait(0.12)
+                            task.wait(0.04)
                         end
                     elseif #state.items>0 then
                         runService.Heartbeat:Wait()
@@ -2139,7 +2169,7 @@ function Native.configuration(captures)
                     local isMode=modeIds[item.saved.idx]==true
                     local isCosmetics=item.saved.idx==cosmeticDataId
                     item.priority=(isMode and 6 or isCosmetics and 4 or 0)+(exists and 0 or 2)
-                    if isCosmetics then item.retryAt=os.clock()+12 end
+                    if isCosmetics then item.retryAt=os.clock()+2.0 end
                 end
                 table.sort(ready,function(a,b)
                     if a.priority==b.priority then return a.saved.idx<b.saved.idx end
@@ -7200,6 +7230,32 @@ function Native.recovered33_Tw(captures)
         local value015 = false
         local value016 = false
 
+        -- v101: Silent Load guards actual GUI objects, not only Toggle() calls.
+        -- Some late config/UI callbacks enable the containers directly.
+        local function enforceSilentWindow()
+            if not __modSilentGuardActive or __modSilentManualOverride then return end
+            if value015 or capture02.Toggled==true then
+                value015=false
+                capture02.Toggled=false
+                pcall(function() capture02:FireEvent('VisibilityChanged',false) end)
+            end
+            pcall(function() capture04[3][capture04[2]]=false end)
+            pcall(function() capture03.Enabled=false end)
+            pcall(function() capture10.Enabled=false end)
+            pcall(function() capture08.Enabled=false end)
+            pcall(function() capture09.Visible=false end)
+        end
+        -- Startup monitor exits once the user explicitly opens the UI.
+        task.spawn(function()
+            while not control.stopped and not value016 do
+                if __modSilentGuardActive and not __modSilentManualOverride then
+                    enforceSilentWindow()
+                    task.wait(0.10)
+                else
+                    task.wait(0.25)
+                end
+            end
+        end)
         function capture02:Toggle()
             if value016 then
                 return
