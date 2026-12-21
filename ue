@@ -494840,332 +494840,189 @@ function Backend.loadProgramData()
 end
 
 local function startGodModeController()
-    local env=(getgenv and getgenv()) or _G
-    local run=game:GetService('RunService')
-    local players=game:GetService('Players')
-    local me=players.LocalPlayer
-    local random=Random.new()
-    local active=true
-    local godRequested=false
-    local savedRoot,savedCF,savedLinear,savedAngular,sentCF=nil,nil,nil,nil,nil
-    local generation=0
-    local renderName='ModOokiiVoidRestoreV13'
-    local lastEnemyCheck,enemyClose=0,false
+    local env = getgenv and getgenv() or _G
+    local rs = game:GetService('RunService')
+    local player = game:GetService('Players').LocalPlayer
+    local active, root, original, voidPosition = false, nil, nil, nil
+    local heartbeat, renderName = nil, 'YureiGodNativeRender'
+    local rng = Random.new()
+    -- Snapshot conflicting toggles before God Mode starts.
+    local conflictingIds = {
+        'movement_fly',
+        'anti_aim_enabled',
+        'anti_aim_floor_hide', -- Underground / floor-hide option
+    }
+    local savedStates = nil
+
     local function getToggle(id)
-        local all=rawget(env,'Toggles')
-        return type(all)=='table' and all[id] or nil
+        local toggles = rawget(env, 'Toggles')
+        return type(toggles) == 'table' and toggles[id] or nil
     end
+    local function disableConflicts()
+        savedStates = {}
+        for _, id in ipairs(conflictingIds) do
+            local toggle = getToggle(id)
+            if toggle and type(toggle.SetValue) == 'function' then
+                savedStates[id] = toggle.Value == true
+                if toggle.Value == true then
+                    pcall(function() toggle:SetValue(false) end)
+                end
+            end
+        end
+    end
+    local function restoreConflicts()
+        if not savedStates then return end
+        local states = savedStates
+        savedStates = nil
+        for _, id in ipairs(conflictingIds) do
+            local prior = states[id]
+            local toggle = getToggle(id)
+            if prior ~= nil and toggle and type(toggle.SetValue) == 'function' then
+                pcall(function() toggle:SetValue(prior) end)
+            end
+        end
+    end
+    -- Restore only if the root is still at our own Void position.
+    -- Never overwrite a position written by Fly or another controller.
     local function restore()
-        if savedRoot and savedCF and savedRoot.Parent then
+        if root and original and voidPosition and root.Parent then
             pcall(function()
-                if sentCF and (savedRoot.Position-sentCF.Position).Magnitude<10000 then
-                    savedRoot.CFrame=savedCF
-                    if savedLinear then savedRoot.AssemblyLinearVelocity=savedLinear end
-                    if savedAngular then savedRoot.AssemblyAngularVelocity=savedAngular end
+                if (root.Position - voidPosition).Magnitude < 10000 then
+                    root.CFrame = original
                 end
             end)
         end
-        savedRoot,savedCF,savedLinear,savedAngular,sentCF=nil,nil,nil,nil,nil
-        env.__MOD_VOID_MOVING=false
+        original, voidPosition = nil, nil
     end
-    local conflicts={'movement_fly','anti_aim_enabled','anti_aim_floor_hide'}
-    local beforeConflicts=nil
-    local function stopConflicts()
-        if beforeConflicts then return end
-        beforeConflicts={}
-        for _,id in ipairs(conflicts) do
-            local t=getToggle(id)
-            if t and type(t.SetValue)=='function' then
-                beforeConflicts[id]=t.Value==true
-                if t.Value then pcall(t.SetValue,t,false) end
-            end
-        end
-    end
-    local function resumeConflicts()
-        if not beforeConflicts then return end
-        local prior=beforeConflicts;beforeConflicts=nil
-        for _,id in ipairs(conflicts) do
-            local t=getToggle(id)
-            if t and prior[id]~=nil and type(t.SetValue)=='function' then
-                pcall(t.SetValue,t,prior[id])
-            end
-        end
-    end
-    local function currentMode()
-        -- External CFrame Void is exclusively God Mode. Rage stays on native movement.
-        local mode=rawget(env,'__MOD_ACTIVE_MODE')
-        if mode=='god' and godRequested then return 'god' end
-        return nil
-    end
-    local function enemyNear(root)
-        local now=os.clock()
-        if now-lastEnemyCheck<0.075 then return enemyClose end
-        lastEnemyCheck=now
-        enemyClose=false
-        for _,p in ipairs(players:GetPlayers()) do
-            if p~=me then
-                local c=p.Character
-                local r=c and c:FindFirstChild('HumanoidRootPart')
-                local h=c and c:FindFirstChildOfClass('Humanoid')
-                if r and h and h.Health>0 and (r.Position-root.Position).Magnitude<28 then
-                    local teamA,teamB=me:GetAttribute('TeamID'),p:GetAttribute('TeamID')
-                    if teamA==nil or teamB==nil or teamA~=teamB then
-                        enemyClose=true;break
-                    end
-                end
-            end
-        end
-        return enemyClose
-    end
-    local function farCFrame(cf)
-        local distance=555555555555555
-        local sign=random:NextInteger(0,1)==0 and -1 or 1
-        local axis=random:NextInteger(1,3)
-        local d=distance*sign
-        local off=Vector3.new(d,d,d)
-        if axis==1 then off=Vector3.new(-d,d,d)
-        elseif axis==2 then off=Vector3.new(d,-d,d)
-        else off=Vector3.new(d,d,-d) end
-        return CFrame.new(cf.Position+off)*CFrame.fromOrientation(
-            random:NextNumber(0,math.pi*2),random:NextNumber(0,math.pi*2),random:NextNumber(0,math.pi*2))
-    end
-    local function randomVoidCFrame(cf)
-        local far=true
-        local radius=far and random:NextNumber(2500000,5000000) or random:NextNumber(1500000,3500000)
-        local angle=random:NextNumber(0,math.pi*2)
-        local origin=cf.Position
-        local spread=far and 350 or 140
-        local pos=Vector3.new(origin.X+math.cos(angle)*radius,
-            origin.Y+random:NextNumber(-spread,spread),
-            origin.Z+math.sin(angle)*radius)
-        return CFrame.new(pos)*cf.Rotation
-    end
-    local function step()
-        if not active then return end
+    local function stop()
+        active = false
+        if heartbeat then heartbeat:Disconnect(); heartbeat = nil end
+        pcall(function() rs:UnbindFromRenderStep(renderName) end)
         restore()
-        local mode=currentMode()
-        if not mode then
-            resumeConflicts()
+        root = nil
+    end
+    env.__YUREI_GOD_SET = function(value)
+        stop()
+        if value ~= true then
+            restoreConflicts()
             return
         end
-        -- Rage owns local movement completely. Custom void movement is reserved for God/Bait.
-        if mode=='rage' then
-            resumeConflicts()
-            return
-        end
-        if mode=='god' then stopConflicts() else resumeConflicts() end
-        local char=me and me.Character
-        local root=char and char:FindFirstChild('HumanoidRootPart')
-        local h=char and char:FindFirstChildOfClass('Humanoid')
-        if not root or not h or h.Health<=0 then return end
-        local now=os.clock()
-        if mode=='rage' and ((tonumber(rawget(env,'__MOD_RAGE_ATTACK_UNTIL')) or 0)>now
-            or rawget(env,'__MOD_RAGE_STICK_ACTIVE')==true or enemyNear(root)) then
-            return
-        end
-        local bait=rawget(env,'__MOD_VOID_BAIT')
-        local baitPosition=nil
-        if type(bait)=='table' and bait.mode==mode and typeof(bait.position)=='Vector3'
-            and (tonumber(bait.untilTime) or 0)>=now then
-            baitPosition=bait.position
-        end
-        local cf=root.CFrame
-        local p=cf.Position
-        if math.abs(p.X)>10000000 or math.abs(p.Y)>10000000 or math.abs(p.Z)>10000000 then return end
-        savedRoot,savedCF=root,cf
-        savedLinear=root.AssemblyLinearVelocity
-        savedAngular=root.AssemblyAngularVelocity
-        local destination=baitPosition and CFrame.new(baitPosition)*cf.Rotation or (mode=='god' and randomVoidCFrame(cf) or farCFrame(cf))
-        local ok=pcall(function()
-            root.CFrame=destination
-            sentCF=root.CFrame
+        -- Turn off conflicting character controllers without touching
+        -- the proven Heartbeat / RenderStep Void timing.
+        disableConflicts()
+        active = true
+        -- Restore immediately before the normal camera pass, not at the
+        -- beginning of rendering where other character controllers may run.
+        rs:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value - 2, restore)
+        heartbeat = rs.Heartbeat:Connect(function()
+            if not active then return end
+            local character = player.Character
+            local current = character and character:FindFirstChild('HumanoidRootPart')
+            if not current then restore(); root = nil; return end
+            if current ~= root then restore(); root = current end
+            -- Do not suppress God Mode based on Fly toggle state.
+            -- If another controller already moved the root, never use a
+            -- remote Void position as the new starting point.
+            if original ~= nil then restore() end
+            -- A previous Void position that survived restoration must never
+            -- become the next base position. Skip this frame instead.
+            if voidPosition ~= nil then return end
+            local cf = root.CFrame
+            original = cf
+            local angle = rng:NextNumber(0, math.pi * 2)
+            local dist = rng:NextNumber(100000000, 150000000)
+            local pos = cf.Position + Vector3.new(math.cos(angle) * dist, 0, math.sin(angle) * dist)
+            local axis = rng:NextInteger(1, 3)
+            if axis == 1 then pos = Vector3.new(1073741824, pos.Y, pos.Z)
+            elseif axis == 2 then pos = Vector3.new(pos.X, 1073741824, pos.Z)
+            else pos = Vector3.new(pos.X, pos.Y, 1073741824) end
+            voidPosition = pos
+            pcall(function() root.CFrame = cf - cf.Position + pos end)
         end)
-        if ok then
-            env.__MOD_VOID_MOVING=true
-            env.__MOD_VOID_LAST_POSITION=sentCF
-        else
-            restore()
-        end
     end
-    env.__YUREI_GOD_SET=function(value)
-        godRequested=value==true
-        if not godRequested then restore();resumeConflicts() end
-    end
-    env.__MOD_VOID_RESTORE=restore
-    -- Native Rage Void Spam causes displaced character/camera behavior with these custom modes.
-    local nativeVoid=getToggle('ragebot_void_spam')
-    if nativeVoid and nativeVoid.Value==true and type(nativeVoid.SetValue)=='function' then
-        pcall(nativeVoid.SetValue,nativeVoid,false)
-    end
-    local connections={}
-    if run.PreSimulation then
-        connections[#connections+1]=run.PreSimulation:Connect(restore)
-    end
-    if run.PostSimulation then
-        connections[#connections+1]=run.PostSimulation:Connect(step)
-        connections[#connections+1]=run.Heartbeat:Connect(function()
-            if active and godRequested and rawget(env,'__MOD_ACTIVE_MODE')=='god' then step() end
-        end)
-    else
-        connections[#connections+1]=run.Heartbeat:Connect(step)
-    end
-    local bound=pcall(function()
-        run:BindToRenderStep(renderName,Enum.RenderPriority.Camera.Value-2,restore)
-    end)
-    if not bound then connections[#connections+1]=run.RenderStepped:Connect(restore) end
-    -- Native camera controller remains authoritative during Rage.
-    local boundView=false
-    if me then
-        connections[#connections+1]=me.CharacterRemoving:Connect(restore)
-    end
-    local lib=rawget(env,'Library')
-    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
+    local lib = rawget(env, 'Library')
+    if type(lib) == 'table' and typeof(lib.ScreenGui) == 'Instance' then
         lib.ScreenGui.Destroying:Connect(function()
-            active=false
-            restore();resumeConflicts()
-            for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
-            if bound then pcall(function() run:UnbindFromRenderStep(renderName) end) end
-            if boundView then pcall(function() run:UnbindFromRenderStep(viewName) end) end
-            env.__YUREI_GOD_SET=nil
-            env.__MOD_VOID_RESTORE=nil
-            env.__MOD_VOID_BAIT=nil
+            stop()
+            restoreConflicts()
+            env.__YUREI_GOD_SET = nil
         end)
     end
 end
 
+-- Initialize the controller before the VM constructs the native toggle.
 startGodModeController()
 
 local function __modModeController()
-    local env = getgenv and getgenv() or _G
-    local RunService = game:GetService('RunService')
-    local Players = game:GetService('Players')
-    local me = Players.LocalPlayer
-    local ids = {rage='ragebot_enabled', god='yurei_god_mode', bait='yurei_baiting'}
-    local active = nil
-    local switching = false
-    local rageSuspended = false
-    local order = {}
-    local linked = {}
-    local rng = Random.new()
+    local env=(getgenv and getgenv()) or _G
+    local RunService=game:GetService('RunService')
+    local Players=game:GetService('Players')
+    local me=Players.LocalPlayer
+    local ids={rage='ragebot_enabled',god='yurei_god_mode',bait='yurei_baiting'}
+    local active=nil
+    local switching=false
+    local linked={}
+    local rng=Random.new()
+    -- Existing Rage VM is retained. The latest mode switched ON wins.
     local function toggle(name)
-        local all = rawget(env,'Toggles')
+        local all=rawget(env,'Toggles')
         return type(all)=='table' and rawget(all,ids[name]) or nil
     end
     local function isOn(name)
         local t=toggle(name)
         return t and t.Value==true or false
     end
-    local function removeFromOrder(name)
-        for i=#order,1,-1 do
-            if order[i]==name then table.remove(order,i) end
-        end
-    end
-    local function record(name)
-        removeFromOrder(name)
-        order[#order+1]=name
-    end
-    local function preferred()
-        for i=#order,1,-1 do
-            local name=order[i]
-            if isOn(name) then return name end
-        end
-        for _,name in ipairs({'rage','god','bait'}) do
-            if isOn(name) then return name end
-        end
-        return nil
-    end
-    local function callGod(value)
-        local setter=rawget(env,'__YUREI_GOD_SET')
-        if type(setter)=='function' then setter(value==true) end
-    end
-    local function refreshRageUI(t)
-        if type(t.Display)=='function' then pcall(t.Display,t) end
-    end
-    local function pauseRage()
-        if rageSuspended then return end
-        local t=toggle('rage')
-        if not t or t.Value~=true or type(t.SetValue)~='function' then return end
-        rageSuspended=true
-        switching=true
-        local ok=pcall(t.SetValue,t,false)
-        if ok then
-            t.Value=true
-            refreshRageUI(t)
-        else
-            rageSuspended=false
-        end
-        switching=false
-    end
-    local function unpauseRage()
-        if not rageSuspended then return end
-        rageSuspended=false
-        local t=toggle('rage')
-        if not t or t.Value~=true or type(t.SetValue)~='function' then return end
-        switching=true
-        t.Value=false
-        local ok=pcall(t.SetValue,t,true)
-        if not ok then
-            t.Value=true
-            refreshRageUI(t)
-        end
-        switching=false
-    end
-    local function refreshActive()
+    local function setMode(name)
         if switching then return end
-        local nextMode=preferred()
-        if nextMode==active then
-            if nextMode~='rage' and isOn('rage') then pauseRage() end
-            return
-        end
+        switching=true
         local old=active
-        if old=='god' then callGod(false) end
-        if old=='bait' then
-            local f=rawget(env,'__YUREI_BAIT_SET')
-            if type(f)=='function' then f(false) end
+        -- Release the previous God Mode controller before enabling another mode.
+        if old=='god' and name~='god' then
+            local f=rawget(env,'__YUREI_GOD_SET')
+            if type(f)=='function' then pcall(f,false) end
         end
-        active=nextMode
-        env.__MOD_ACTIVE_MODE=active
-        if nextMode=='rage' then
-            -- Restore ordinary Rage behavior: do not leave native Void Spam engaged.
-            local t=rawget(env,'Toggles')
-            local void=type(t)=='table' and t.ragebot_void_spam
-            if void and void.Value and type(void.SetValue)=='function' then
-                pcall(void.SetValue,void,false)
+        for _,other in ipairs({'rage','god','bait'}) do
+            if other~=name then
+                local t=toggle(other)
+                if t and t.Value==true and type(t.SetValue)=='function' then
+                    pcall(t.SetValue,t,false)
+                end
             end
-            unpauseRage()
-        elseif isOn('rage') then pauseRage()
-        else rageSuspended=false end
-        if nextMode=='god' then callGod(true) end
-    end
-    local function onToggle(name,value)
-        if switching then return end
-        if value==true then record(name)
-        else
-            removeFromOrder(name)
-            if name=='rage' then rageSuspended=false end
         end
-        refreshActive()
+        active=name
+        env.__MOD_ACTIVE_MODE=name
+        if name=='god' then
+            local f=rawget(env,'__YUREI_GOD_SET')
+            if type(f)=='function' then pcall(f,true) end
+        end
+        if old=='bait' and name~='bait' then
+            local f=rawget(env,'__YUREI_BAIT_SET')
+            if type(f)=='function' then pcall(f,false) end
+        end
+        switching=false
     end
-    local function bind(name)
+    local function changed(name,value)
+        if switching then return end
+        if value==true then
+            setMode(name)
+        elseif active==name then
+            setMode(nil)
+        end
+    end
+    for _,name in ipairs({'rage','god','bait'}) do
         local t=toggle(name)
         if t and type(t.OnChanged)=='function' then
-            t:OnChanged(function(v) onToggle(name,v) end)
-            return true
-        end
-        return false
-    end
-    for _,name in ipairs({'bait','god','rage'}) do linked[name]=bind(name) end
-    local options=rawget(env,'Options')
-    local ragePicker=type(options)=='table' and rawget(options,'ragebot_keybind') or nil
-    local oldRageGetState=type(ragePicker)=='table' and ragePicker.GetState or nil
-    if type(oldRageGetState)=='function' then
-        ragePicker.GetState=function(self,...)
-            if active~=nil and active~='rage' then return false end
-            return oldRageGetState(self,...)
+            t:OnChanged(function(value) changed(name,value) end)
         end
     end
-    refreshActive()
-
+    -- On startup the VM/config may have populated multiple toggles already.
+    if isOn('god') then setMode('god')
+    elseif isOn('rage') then setMode('rage')
+    elseif isOn('bait') then setMode('bait')
+    else env.__MOD_ACTIVE_MODE=nil end
+    -- Compatibility variables used by the remaining Bait implementation.
+    local ragePicker=nil
+    local oldRageGetState=nil
     local dangerParts, dangerSet = {}, setmetatable({}, {__mode='k'})
     local dangerWords = {'death', 'kill', 'void', 'lava', 'hazard', 'damage'}
     local dangerScanStarted = false
