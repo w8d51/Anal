@@ -106,6 +106,10 @@ local function __modWriteSilentFlag(on)
 end
 local __modSilentBoot = rawget(sharedEnv,'__MOD_AUTOLOAD_RESUME')==true or __modReadSilentFlag()
 local __modSilentFirstTogglePending = __modSilentBoot
+local __modSilentGuardActive = __modSilentBoot
+local __modSilentManualOverride = false
+local __modSilentHotkeyToggle = false
+local __modSilentForceClose = false
 local __modAutoResuming = __modSilentBoot or __modReadFlag()
 sharedEnv.__MOD_AUTOLOAD_RESUME=nil
 local __modTeleportQueued=false
@@ -3082,13 +3086,17 @@ function Native.toggle(captures)
         if capture00.Idx=='auto_load_silent' then
             local function syncSilent(on)
                 __modWriteSilentFlag(on==true)
-                if on==true and __modV61State.Status=='loading' then
+                __modSilentGuardActive=(on==true)
+                if on==true then
+                    __modSilentManualOverride=false
                     __modSilentFirstTogglePending=false
                     local library=capture03
                     local visible=false
                     pcall(function() visible=library.Toggled==true end)
                     if visible and type(library.Toggle)=='function' then
+                        __modSilentForceClose=true
                         pcall(function() library:Toggle() end)
+                        __modSilentForceClose=false
                     end
                 end
             end
@@ -4654,14 +4662,46 @@ function Native.tabBox(captures)
                     ['Solix Counter']='solix',
                 }
                 local selectedCounter='UE Counter'
+                -- v97: native slider uses a separate TextLabel ABOVE HolderFrame.
+                -- Hide both layout rows, not just the numeric bar, on every mode switch.
                 local function updateCounterVisibility()
                     local active=modeGroups[selectedCounter] or 'ue'
+                    local container=counter.Container
                     local optionRegistry=(capture00 and capture00.Options) or {}
                     for id,entry in pairs(counterSliders) do
+                        local visible=entry.Group==active
                         local control=entry.Control or optionRegistry[id]
                         local holder=entry.Holder or (control and (control.HolderFrame or control.Container))
                         if typeof(holder)=='Instance' and holder:IsA('GuiObject') then
-                            holder.Visible=(entry.Group==active)
+                            holder.Visible=visible
+                        end
+                    end
+                    if typeof(container)=='Instance' then
+                        -- Cache label rows once the tab contents exist, but rescan
+                        -- when newly created/config-restored UI objects appear.
+                        local labels={}
+                        for _,desc in ipairs(container:GetDescendants()) do
+                            if (desc:IsA('TextLabel') or desc:IsA('TextButton')) then
+                                local ok,t=pcall(function() return desc.Text end)
+                                if ok and type(t)=='string' then
+                                    labels[t]=labels[t] or {}
+                                    labels[t][#labels[t]+1]=desc
+                                end
+                            end
+                        end
+                        for _,entry in pairs(counterSliders) do
+                            for _,label in ipairs(labels[entry.Title] or {}) do
+                                -- A label may have nested decoration; only hide
+                                -- its row inside this Counter tab, never the tab.
+                                local row=label
+                                while row.Parent and row.Parent~=container and row.Parent~=counter do
+                                    if not row.Parent:IsA('GuiObject') then break end
+                                    row=row.Parent
+                                end
+                                if row~=container and row~=counter and row:IsA('GuiObject') then
+                                    row.Visible=(entry.Group==active)
+                                end
+                            end
                         end
                     end
                     if type(counter.Resize)=='function' then pcall(counter.Resize,counter) end
@@ -4766,7 +4806,7 @@ function Native.tabBox(captures)
                         Callback=function(v) invoke('__MOD_COUNTER_V78_PARAM',field,v) end,
                     })
                     local holder=created and (created.HolderFrame or created.Container)
-                    counterSliders[id]={Group=group,Control=created,Holder=holder}
+                    counterSliders[id]={Group=group,Title=title,Control=created,Holder=holder}
                     if typeof(holder)=='Instance' and holder:IsA('GuiObject') then
                         holder.Visible=(group==(modeGroups[selectedCounter] or 'ue'))
                     end
@@ -7166,8 +7206,18 @@ function Native.recovered33_Tw(captures)
             end
             -- v72: skip the automatic first UI opening on teleport Auto Load.
             -- The next explicit toggle/key press can still open/close the menu.
-            if __modSilentFirstTogglePending then
-                __modSilentFirstTogglePending = false
+            -- v97: Config/SaveManager can call Toggle many times after loading.
+            -- Keep silent mode closed until a real keyboard toggle is requested.
+            if __modSilentForceClose then
+                __modSilentForceClose=false
+            elseif __modSilentHotkeyToggle then
+                __modSilentHotkeyToggle=false
+                __modSilentManualOverride=true
+                __modSilentFirstTogglePending=false
+            elseif __modSilentGuardActive and not __modSilentManualOverride then
+                return
+            elseif __modSilentFirstTogglePending then
+                __modSilentFirstTogglePending=false
                 return
             end
 
@@ -7280,12 +7330,16 @@ function Native.recovered33_Tw(captures)
         capture02:GiveSignal(userInputService.InputBegan:Connect(function(input, gameProcessed)
             if typeof(capture02.ToggleKeybind) == 'table' and capture02.ToggleKeybind.Type == 'KeyPicker' then
                 if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode.Name == capture02.ToggleKeybind.Value then
-                    __modSilentFirstTogglePending = false -- explicit user request
-                    task.spawn(capture02.Toggle)
+                    task.spawn(function()
+                        __modSilentHotkeyToggle=true
+                        capture02:Toggle()
+                    end)
                 end
             elseif input.KeyCode == Enum.KeyCode.RightControl or input.KeyCode == Enum.KeyCode.Insert and not gameProcessed then
-                __modSilentFirstTogglePending = false -- explicit user request
-                task.spawn(capture02.Toggle)
+                task.spawn(function()
+                    __modSilentHotkeyToggle=true
+                    capture02:Toggle()
+                end)
             end
         end))
     end
@@ -497940,78 +497994,94 @@ end
 -- Attack hooks, short attack window, repeated facing updates and the live PreRender pass
 -- mirror the mechanisms in Anal_Kill's OokiiAlwaysBackstab. No movement teleport is used.
 local function __modV83KnifeBackstabRuntime()
-    local env=(getgenv and getgenv()) or _G
-    local old=rawget(env,'__MOD_V83_KNIFE_RUNTIME')
-    if type(old)=='table' and type(old.Stop)=='function' then pcall(old.Stop) end
+    local GAME_ID=6035872082
+    if game.GameId~=GAME_ID then return end
     local Players=game:GetService('Players')
     local ReplicatedStorage=game:GetService('ReplicatedStorage')
-    local RunService=game:GetService('RunService')
-    local lp=Players.LocalPlayer
-    local rt={Alive=true,Utility=nil,Remote=nil,Fighter=nil,Hooks={},Threads=setmetatable({},{__mode='k'}),
-        LastInstall=0,LastSend=0,LastScan=0,Target=nil,Token=0,BackstabUntil=0,Range=22,AttackThreads=setmetatable({},{__mode='k'}),CameraHook=nil,CFHook=nil}
-    env.__MOD_V83_KNIFE_RUNTIME=rt
+    local LocalPlayer=Players.LocalPlayer
+    if not LocalPlayer then return end
+    local env=(type(getgenv)=='function' and getgenv()) or _G
+    local KEY='__MOD_V83_KNIFE_RUNTIME'
+    local previous=rawget(env,KEY)
+    if type(previous)=='table' and type(previous.Stop)=='function' then pcall(previous.Stop) end
+    local Runtime={Alive=true,Range=20,Token=0,Hooks={},Target=nil,
+        ContextWindow=1.5,LastTarget=nil,LastTargetAt=0,
+        RotationSends=0,EncoderHits=0,EncoderReplacements=0,
+        IsNativeHook=false,StartTime=os.clock()}
+    env[KEY]=Runtime
+    local PRE_ATTACK_WAIT=0.08
+    local ROTATION_INTERVAL=0.03
+    local ATTACK_METHODS={StartShooting=true,StartSecondaryShooting=true,
+        StartSecondaryAttack=true,StartAlternateAttack=true,
+        StartPrimaryShooting=true,StartPrimaryAttack=true}
+    -- Integration only: existing UI toggle gates this standalone implementation.
     local function enabled()
-        if not rt.Alive or rawget(env,'__MOD_V83_KNIFE_BACKSTAB')~=true then return false end
+        if not Runtime.Alive or rawget(env,'__MOD_V83_KNIFE_BACKSTAB')~=true then return false end
         local mode=rawget(env,'__MOD_ACTIVE_MODE')
-        if mode=='god' or mode=='bait' then return false end
-        local toggles=rawget(env,'Toggles')
-        if type(toggles)=='table' then
-            local rage=toggles.ragebot_enabled
-            if rage and rage.Value==true then return false end
-        end
-        return true
+        return mode~='god' and mode~='bait'
     end
-    local function knifeItem(item)
-        local name=tostring(item and item.Name or ''):lower()
-        return name:find('knife',1,true)~=nil or name:find('dagger',1,true)~=nil or name:find('shiv',1,true)~=nil
+    local function requireModule(folder,name)
+        local module=folder and folder:FindFirstChild(name)
+        if not module or not module:IsA('ModuleScript') then return nil end
+        local ok,result=pcall(require,module)
+        if ok and type(result)=='table' then return result end
+        return nil
     end
-    local function equippedKnife()
-        local fighter=rt.Fighter and rt.Fighter.LocalFighter
-        local item=fighter and fighter.EquippedItem
-        if item then return knifeItem(item) end
-        local character=lp and lp.Character
-        local tool=character and character:FindFirstChildOfClass('Tool')
-        return tool and knifeItem(tool) or false
+    local function isLocalItem(item)
+        if type(item)~='table' then return false end
+        local fighter=item.ClientFighter or item.Fighter
+        if not fighter then return true end
+        local ok,result=pcall(function()
+            return fighter.IsLocalPlayer==true or fighter.Player==LocalPlayer
+        end)
+        if not ok then return true end
+        return result==true
     end
-    local function valid(part)
-        if not part or not part.Parent or not part:IsDescendantOf(workspace) then return false end
-        local h=part.Parent:FindFirstChildOfClass('Humanoid')
-        local character=lp and lp.Character
-        local own=character and character:FindFirstChild('HumanoidRootPart')
-        return h and h.Health>0 and own and (own.Position-part.Position).Magnitude<=rt.Range+2
+    local function getTargetRoot(model)
+        if not model or not model:IsA('Model') then return nil end
+        local humanoid=model:FindFirstChildOfClass('Humanoid')
+        if not humanoid or humanoid.Health<=0 then return nil end
+        local part=model:FindFirstChild('HumanoidRootPart')
+            or model:FindFirstChild('HitboxBody') or model.PrimaryPart
+        if part and part:IsA('BasePart') then return part end
     end
-    local function choose()
-        local character=lp and lp.Character
-        local ownRoot=character and character:FindFirstChild('HumanoidRootPart')
-        if not ownRoot then return nil end
-        local origin=ownRoot.Position
-        local eye=origin+Vector3.new(0,1.4,0)
-        local nearest,bestScore=nil,math.huge
+    local function isVisible(character,part,origin)
+        local params=RaycastParams.new()
+        params.FilterType=Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances={character}
+        params.IgnoreWater=true
+        params.RespectCanCollide=false
+        local delta=part.Position-origin
+        if delta.Magnitude<0.01 then return true end
+        local ok,hit=pcall(workspace.Raycast,workspace,origin,delta,params)
+        if not ok then return true end
+        return hit==nil or hit.Instance:IsDescendantOf(part.Parent)
+    end
+    local function findTarget()
+        local character=LocalPlayer.Character
+        local root=character and character:FindFirstChild('HumanoidRootPart')
+        if not root then return nil end
+        local camera=workspace.CurrentCamera
+        local look=camera and camera.CFrame.LookVector or root.CFrame.LookVector
+        local bestPart,bestScore
+        local origin=root.Position
         local function consider(model)
             if not model or model==character then return end
-            local hum=model:FindFirstChildOfClass('Humanoid')
-            local root=model:FindFirstChild('HumanoidRootPart') or model.PrimaryPart
-            if not hum or hum.Health<=0 or not root or not root:IsA('BasePart') then return end
-            local dist=(root.Position-origin).Magnitude
-            if dist>rt.Range then return end
-            local params=RaycastParams.new()
-            params.FilterType=Enum.RaycastFilterType.Exclude
-            params.FilterDescendantsInstances={character}
-            params.IgnoreWater=true
-            params.RespectCanCollide=false
-            local delta=root.Position+Vector3.new(0,.5,0)-eye
-            local ok,hit=pcall(workspace.Raycast,workspace,eye,delta,params)
-            if ok and hit and not hit.Instance:IsDescendantOf(model) then return end
-            if dist<bestScore then nearest,bestScore=root,dist end
+            local part=getTargetRoot(model)
+            if not part then return end
+            local delta=part.Position-origin
+            local distance=delta.Magnitude
+            if distance<0.1 or distance>Runtime.Range then return end
+            local alignment=delta.Unit:Dot(look)
+            if alignment<0.18 then return end
+            local score=distance*0.15+(1-alignment)*9
+            if bestScore and score>=bestScore then return end
+            if not isVisible(character,part,origin+Vector3.new(0,1.5,0)) then return end
+            bestScore,bestPart=score,part
         end
-        for _,p in ipairs(Players:GetPlayers()) do
-            if p~=lp then
-                local teamA=lp:GetAttribute('TeamID')
-                local teamB=p:GetAttribute('TeamID')
-                if (teamA==nil or teamB==nil or teamA~=teamB)
-                    and not (lp.Team and p.Team and lp.Team==p.Team) then
-                    consider(p.Character)
-                end
+        for _,player in ipairs(Players:GetPlayers()) do
+            if player~=LocalPlayer and not (LocalPlayer.Team and player.Team==LocalPlayer.Team) then
+                consider(player.Character)
             end
         end
         local entities=workspace:FindFirstChild('ShootingRangeEntities')
@@ -498022,189 +498092,199 @@ local function __modV83KnifeBackstabRuntime()
                 end
             end
         end
-        return nearest
+        return bestPart
     end
-    local function backstabYaw(part)
-        if not part or not part:IsA('BasePart') then return nil end
-        local velocity=part.AssemblyLinearVelocity
-        local horizontal=Vector3.new(velocity.X,0,velocity.Z).Magnitude
-        local lead=math.clamp(.025+horizontal*.0014,.025,.075)
-        local angular=part.AssemblyAngularVelocity
-        local look=(part.CFrame*CFrame.Angles(0,math.clamp(angular.Y*lead,-.42,.42),0)).LookVector
-        return math.atan2(look.X,look.Z)+math.pi
+    local function validTarget(part)
+        if not part or not part.Parent or not part:IsDescendantOf(workspace) then return false end
+        local humanoid=part.Parent:FindFirstChildOfClass('Humanoid')
+        if not humanoid or humanoid.Health<=0 then return false end
+        local character=LocalPlayer.Character
+        local root=character and character:FindFirstChild('HumanoidRootPart')
+        return root~=nil and (root.Position-part.Position).Magnitude<=Runtime.Range+2
     end
-    local function sendFacing(part)
-        if not enabled() or not equippedKnife() or not valid(part) or not rt.Utility or not rt.Remote then return end
-        local yaw=backstabYaw(part)
-        if not yaw then return end
-        local ok,encoded=pcall(rt.Utility.EncodeCameraRotation,rt.Utility,Vector2.new(0,yaw),true)
-        if ok and encoded~=nil then pcall(function() rt.Remote:FireServer(encoded,nil) end) end
+    local function targetYaw(part)
+        local _,yaw=part.CFrame:ToOrientation()
+        return yaw
     end
-    -- Ookii's original attacks also rewrite the two utility encoders during
-    -- active melee calls. Direct camera remote updates alone are not equivalent.
-    local function attachEncoders()
-        local util=rt.Utility
-        if type(util)~='table' then return end
-        if not rt.CameraHook and type(util.EncodeCameraRotation)=='function' then
-            local original=util.EncodeCameraRotation
-            local wrapper=function(self,vec,keepDirection)
-                if keepDirection==true then return original(self,vec) end
-                local thread=coroutine.running()
-                local target=thread and rt.AttackThreads[thread]
-                if enabled() and target and valid(target) then
-                    local yaw=backstabYaw(target)
-                    if yaw then
-                        local ok,encoded=pcall(original,self,Vector2.new(0,yaw))
-                        if ok and encoded~=nil then return encoded end
-                    end
-                end
-                return original(self,vec)
-            end
-            if pcall(function() util.EncodeCameraRotation=wrapper end) and util.EncodeCameraRotation==wrapper then
-                rt.CameraHook={Original=original,Wrapper=wrapper,Module=util}
+    local function setContext(part)
+        Runtime.LastTarget=part
+        Runtime.LastTargetAt=os.clock()
+        Runtime.Target=part
+    end
+    local function getContextTarget()
+        if not enabled() then return nil end
+        local target=Runtime.LastTarget
+        if not target or not target.Parent or not target:IsDescendantOf(workspace) then return nil end
+        if os.clock()-Runtime.LastTargetAt>Runtime.ContextWindow then return nil end
+        return target
+    end
+    local encodeHook={Utility=nil,Original=nil,Hook=nil,IsNative=false,Restore=nil}
+    local function hookedEncode(self,vec,original)
+        Runtime.EncoderHits+=1
+        local target=getContextTarget()
+        if target then
+            Runtime.EncoderReplacements+=1
+            local yaw=targetYaw(target)
+            local ok,encoded=pcall(original,self,Vector2.new(0,yaw))
+            if ok and encoded~=nil then return encoded end
+        end
+        return original(self,vec)
+    end
+    local function installEncoderHook(utility)
+        if encodeHook.Utility==utility then
+            if encodeHook.IsNative then return end
+            if utility.EncodeCameraRotation==encodeHook.Hook then return end
+        end
+        local current=utility.EncodeCameraRotation
+        if type(current)~='function' then return end
+        if type(hookfunction)=='function' then
+            local ref
+            local hook=function(self,vec) return hookedEncode(self,vec,ref) end
+            local ok,result=pcall(hookfunction,current,hook)
+            if ok and type(result)=='function' then
+                ref=result
+                encodeHook.Utility=utility
+                encodeHook.Original=current
+                encodeHook.Restore=result
+                encodeHook.Hook=hook
+                encodeHook.IsNative=true
+                Runtime.IsNativeHook=true
+                return
             end
         end
-        if not rt.CFHook and type(util.EncodeCFrame)=='function' then
-            local original=util.EncodeCFrame
-            local wrapper=function(self,cf)
-                local thread=coroutine.running()
-                local target=thread and rt.AttackThreads[thread]
-                if enabled() and target and valid(target) then
-                    local velocity=target.AssemblyLinearVelocity
-                    local lead=math.clamp(.025+Vector3.new(velocity.X,0,velocity.Z).Magnitude*.0014,.025,.075)
-                    local v=Vector3.new(velocity.X,math.clamp(velocity.Y,-16,16),velocity.Z)
-                    local replacement=CFrame.new(target.Position+v*lead)*CFrame.Angles(-math.pi/2,0,0)
-                    local ok,encoded=pcall(original,self,replacement)
-                    if ok and encoded~=nil then return encoded end
-                end
-                return original(self,cf)
-            end
-            if pcall(function() util.EncodeCFrame=wrapper end) and util.EncodeCFrame==wrapper then
-                rt.CFHook={Original=original,Wrapper=wrapper,Module=util}
-            end
+        local orig=current
+        local hook=function(self,vec) return hookedEncode(self,vec,orig) end
+        local ok=pcall(function() utility.EncodeCameraRotation=hook end)
+        if ok and utility.EncodeCameraRotation==hook then
+            encodeHook.Utility=utility
+            encodeHook.Original=orig
+            encodeHook.Hook=hook
+            encodeHook.IsNative=false
         end
     end
-    local methods={'StartShooting','StartAiming','StartSecondaryShooting','StartSecondaryAttack',
-        'StartAlternateAttack','StartPrimaryShooting','StartPrimaryAttack'}
-    local function moduleAt(folder,name)
-        local inst=folder and folder:FindFirstChild(name)
-        if not inst or not inst:IsA('ModuleScript') then return nil end
-        local ok,value=pcall(require,inst)
-        return ok and type(value)=='table' and value or nil
+    local function sendFacing(part,utility,remote)
+        if not enabled() or not validTarget(part) then return end
+        local yaw=targetYaw(part)
+        local ok,encoded=pcall(utility.EncodeCameraRotation,utility,Vector2.new(0,yaw))
+        if not ok or encoded==nil then return end
+        Runtime.RotationSends+=1
+        pcall(function() remote:FireServer(encoded) end)
     end
-    local function attach(module,method,ownOnly)
+    local function startRotationLoop(part,utility,remote,token,duration)
+        task.spawn(function()
+            local deadline=os.clock()+duration
+            while enabled() and Runtime.Token==token and os.clock()<deadline do
+                if not validTarget(part) then break end
+                sendFacing(part,utility,remote)
+                task.wait(ROTATION_INTERVAL)
+            end
+            if Runtime.Token==token then Runtime.Target=nil end
+        end)
+    end
+    local function registerHook(module,method,utility,remote)
         if type(module)~='table' then return end
-        if ownOnly and type(rawget(module,method))~='function' then return end
-        for _,hook in ipairs(rt.Hooks) do
-            if hook.Module==module and hook.Method==method then return end
+        local existingIdx
+        for index,entry in ipairs(Runtime.Hooks) do
+            if entry.Module==module and entry.Method==method then
+                if module[method]==entry.Wrapper then return end
+                existingIdx=index
+                break
+            end
         end
-        local original=module[method]
+        if existingIdx then table.remove(Runtime.Hooks,existingIdx) end
+        local original=rawget(module,method)
         if type(original)~='function' then return end
         local wrapper=function(self,...)
-            if enabled() and knifeItem(self) and equippedKnife() then
-                local target=choose()
+            if enabled() and isLocalItem(self) and ATTACK_METHODS[method] then
+                local target=findTarget()
                 if target then
-                    rt.Token+=1
-                    local token=rt.Token
+                    Runtime.Token+=1
+                    local token=Runtime.Token
+                    setContext(target)
                     local info=self.Info
-                    local delay=type(info)=='table' and tonumber(info.AttackDelay) or .3
-                    local duration=math.clamp((delay or .3)+.25,.35,.9)
-                    rt.Target=target
-                    rt.BackstabUntil=os.clock()+duration
-                    -- Ookii source sends facing three times at attack start and then follows
-                    -- the swing for the weapon's attack-delay window.
-                    sendFacing(target);sendFacing(target);sendFacing(target)
-                    task.delay(.018,function() if rt.Alive and rt.Token==token then sendFacing(target) end end)
-                    task.delay(.045,function() if rt.Alive and rt.Token==token then sendFacing(target) end end)
-                    task.spawn(function()
-                        local deadline=os.clock()+duration
-                        while rt.Alive and rt.Token==token and enabled() and os.clock()<deadline do
-                            if not valid(target) then break end
-                            sendFacing(target)
-                            task.wait(.02)
-                        end
-                    end)
+                    local attackDelay=type(info)=='table' and tonumber(info.AttackDelay) or 0.3
+                    local duration=math.clamp((attackDelay or 0.3)+0.25,0.35,0.9)
+                    sendFacing(target,utility,remote)
+                    sendFacing(target,utility,remote)
+                    sendFacing(target,utility,remote)
+                    task.wait(PRE_ATTACK_WAIT)
+                    sendFacing(target,utility,remote)
+                    startRotationLoop(target,utility,remote,token,duration)
                 end
             end
-            local thread=coroutine.running()
-            local previous=thread and rt.AttackThreads[thread]
-            if thread and enabled() and knifeItem(self) then rt.AttackThreads[thread]=rt.Target end
-            local packed=table.pack(pcall(original,self,...))
-            if thread then rt.AttackThreads[thread]=previous end
-            if not packed[1] then error(packed[2],0) end
-            return table.unpack(packed,2,packed.n)
+            return original(self,...)
         end
-        if pcall(function() module[method]=wrapper end) and module[method]==wrapper then
-            rt.Hooks[#rt.Hooks+1]={Module=module,Method=method,Original=original,Wrapper=wrapper}
+        local ok=pcall(function() module[method]=wrapper end)
+        if ok and module[method]==wrapper then
+            Runtime.Hooks[#Runtime.Hooks+1]={Module=module,Method=method,
+                Original=original,Wrapper=wrapper}
         end
     end
+    function Runtime.Stop()
+        if not Runtime.Alive then return end
+        Runtime.Alive=false
+        Runtime.Token+=1
+        Runtime.Target=nil
+        Runtime.LastTarget=nil
+        for _,entry in ipairs(Runtime.Hooks) do
+            if entry.Module[entry.Method]==entry.Wrapper then
+                pcall(function() entry.Module[entry.Method]=entry.Original end)
+            end
+        end
+        table.clear(Runtime.Hooks)
+        if encodeHook.Utility then
+            if encodeHook.IsNative and type(hookfunction)=='function' and encodeHook.Restore then
+                pcall(hookfunction,encodeHook.Original,encodeHook.Restore)
+            elseif encodeHook.Utility.EncodeCameraRotation==encodeHook.Hook then
+                pcall(function()
+                    encodeHook.Utility.EncodeCameraRotation=encodeHook.Original
+                end)
+            end
+        end
+        if rawget(env,KEY)==Runtime then rawset(env,KEY,nil) end
+    end
     local function install()
-        rt.LastInstall=os.clock()
-        local scripts=lp and lp:FindFirstChild('PlayerScripts')
-        local controllers=scripts and scripts:FindFirstChild('Controllers')
+        if not enabled() then return false end
+        local scripts=LocalPlayer:FindFirstChild('PlayerScripts')
+        local modules=scripts and scripts:FindFirstChild('Modules')
+        local itemTypes=modules and modules:FindFirstChild('ItemTypes')
+        local items=modules and modules:FindFirstChild('Items')
         local shared=ReplicatedStorage:FindFirstChild('Modules')
-        rt.Utility=rt.Utility or moduleAt(shared,'Utility')
-        if rt.Utility then attachEncoders() end
-        rt.Fighter=rt.Fighter or moduleAt(controllers,'FighterController')
+        local utility=requireModule(shared,'Utility')
         local remotes=ReplicatedStorage:FindFirstChild('Remotes')
         local replication=remotes and remotes:FindFirstChild('Replication')
         local fighter=replication and replication:FindFirstChild('Fighter')
         local remote=fighter and fighter:FindFirstChild('UpdateCameraRotation')
-        if remote and (remote:IsA('RemoteEvent') or remote:IsA('UnreliableRemoteEvent')) then rt.Remote=remote end
-        local modules=scripts and scripts:FindFirstChild('Modules')
-        local types=modules and modules:FindFirstChild('ItemTypes')
-        local items=modules and modules:FindFirstChild('Items')
-        local melee=moduleAt(types,'Melee') or moduleAt(types,'Knife')
-        for _,m in ipairs(methods) do attach(melee,m,false) end
-        for _,name in ipairs({'Knife','Chainsaw','Katana','Scythe','Battle Axe','Riot Shield',
-            'Daggers','Maul','Spear','Gunblade'}) do
-            local item=moduleAt(items,name)
-            if item and item~=melee then for _,m in ipairs(methods) do attach(item,m,true) end end
+        if not utility or type(utility.EncodeCameraRotation)~='function' then return false end
+        if not remote or not remote:IsA('UnreliableRemoteEvent') then return false end
+        installEncoderHook(utility)
+        local melee=requireModule(itemTypes,'Melee')
+        local knife=requireModule(items,'Knife')
+        if not melee and not knife then return false end
+        local function hookAttack(module)
+            registerHook(module,'StartShooting',utility,remote)
+            registerHook(module,'StartSecondaryShooting',utility,remote)
+            registerHook(module,'StartSecondaryAttack',utility,remote)
+            registerHook(module,'StartAlternateAttack',utility,remote)
+            registerHook(module,'StartPrimaryShooting',utility,remote)
+            registerHook(module,'StartPrimaryAttack',utility,remote)
         end
+        hookAttack(melee)
+        if knife~=melee then hookAttack(knife) end
+        return #Runtime.Hooks>0
     end
-    local renderSignal=RunService.PreRender or RunService.RenderStepped
-    rt.Render=renderSignal:Connect(function()
-        if not enabled() or not equippedKnife() then return end
-        local now=os.clock()
-        if now>=rt.LastScan then
-            rt.LastScan=now+.035
-            if not valid(rt.Target) then rt.Target=choose() end
-        end
-        if valid(rt.Target) and now>=rt.LastSend+.035 then
-            rt.LastSend=now
-            rt.BackstabUntil=now+.18
-            sendFacing(rt.Target)
-        end
-    end)
     task.spawn(function()
-        while rt.Alive do
+        while Runtime.Alive do
             if enabled() then pcall(install) end
-            task.wait(1)
+            local elapsed=os.clock()-Runtime.StartTime
+            task.wait(elapsed<8 and 0.1 or 0.5)
         end
     end)
-    function rt.Stop()
-        if not rt.Alive then return end
-        rt.Alive=false;rt.Token+=1;rt.Target=nil
-        if rt.Render then rt.Render:Disconnect();rt.Render=nil end
-        for _,h in ipairs(rt.Hooks) do
-            if h.Module[h.Method]==h.Wrapper then pcall(function() h.Module[h.Method]=h.Original end) end
-        end
-        table.clear(rt.Hooks)
-        for _,spec in ipairs({{'EncodeCameraRotation',rt.CameraHook},{'EncodeCFrame',rt.CFHook}}) do
-            local name,h=spec[1],spec[2]
-            if h and h.Module[name]==h.Wrapper then
-                pcall(function() h.Module[name]=h.Original end)
-            end
-        end
-        table.clear(rt.AttackThreads)
-        if rawget(env,'__MOD_V83_KNIFE_RUNTIME')==rt then env.__MOD_V83_KNIFE_RUNTIME=nil end
-    end
     local lib=rawget(env,'Library')
     if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
-        lib.ScreenGui.Destroying:Connect(function() rt.Stop() end)
+        lib.ScreenGui.Destroying:Connect(function() Runtime.Stop() end)
     end
 end
-
 -- v84: touch controls for the *regular* Fly toggle. Mobile Fly is not touched.
 local function __modV84NormalTouchFly()
     local env=(getgenv and getgenv()) or _G
@@ -498337,10 +498417,16 @@ do
     if type(lib)=='table' then
         local opt=lib.Toggles and lib.Toggles.auto_load_silent
         if opt and opt.Value==true then
+            __modSilentGuardActive=true
+            __modSilentManualOverride=false
             __modSilentFirstTogglePending=false
             local visible=false
             pcall(function() visible=lib.Toggled==true end)
-            if visible and type(lib.Toggle)=='function' then pcall(function() lib:Toggle() end) end
+            if visible and type(lib.Toggle)=='function' then
+                __modSilentForceClose=true
+                pcall(function() lib:Toggle() end)
+                __modSilentForceClose=false
+            end
         end
     end
 end
@@ -498354,7 +498440,9 @@ if __modSilentBoot then
         pcall(function() showing = lib.Toggled==true or (type(lib.IsVisible)=='function' and lib:IsVisible()==true) end)
         if showing and type(lib.Toggle)=='function' then
             __modSilentFirstTogglePending=false
+            __modSilentForceClose=true
             pcall(function() lib:Toggle() end)
+            __modSilentForceClose=false
         end
     end
 end
