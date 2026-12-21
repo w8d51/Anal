@@ -5571,6 +5571,31 @@ function Native.tab(captures)
             })
             return group
         end
+        -- v113: Insert Visualize directly after the native Anti Aim switch.
+        local function __modV113AntiAimGroup(group)
+            if type(group)~='table' or group.__modV113Wrapped then return group end
+            group.__modV113Wrapped=true
+            local original=group.AddToggle
+            if type(original)~='function' then return group end
+            group.AddToggle=function(self,id,settings)
+                local created=original(self,id,settings)
+                if id=='anti_aim_enabled' then
+                    local env=(getgenv and getgenv()) or _G
+                    local registry=rawget(env,'Toggles')
+                    if type(registry)~='table' or not registry.anti_aim_visualize then
+                        original(self,'anti_aim_visualize',{
+                            Text='Visualize',Default=false,
+                            Callback=function(on)
+                                local setter=rawget(env,'__MOD_V113_ANTI_VISUALIZE_SET')
+                                if type(setter)=='function' then setter(on==true) end
+                            end,
+                        })
+                    end
+                end
+                return created
+            end
+            return group
+        end
         function tab:AddLeftGroupbox(value038)
             local shownName=type(value038)=='string' and value038:lower()=='name spoofer' and 'spoofer' or value038
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = shownName }),value038)
@@ -5579,7 +5604,7 @@ function Native.tab(captures)
             __modV24EffectsGroup()
             __modV66Loadout(group,value038)
             -- v108: Native Auto Queue owns the UI; do not inject a duplicate standalone group.
-            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV46ManualRageSelector(__modV19GroupESP(group,value038)),value038))
+            return __modV113AntiAimGroup(__modV86SkyboxGroup(__modV86AvatarGroup(__modV46ManualRageSelector(__modV19GroupESP(group,value038)),value038)))
         end
         function tab:AddRightGroupbox(value040)
             local shownName=type(value040)=='string' and value040:lower()=='name spoofer' and 'spoofer' or value040
@@ -5624,7 +5649,7 @@ function Native.tab(captures)
             __modV24EffectsGroup()
             __modV66Loadout(group,value040)
             -- v108: Native Auto Queue owns the UI; do not inject a duplicate standalone group.
-            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV46ManualRageSelector(__modV19GroupESP(group,value040)),value040))
+            return __modV113AntiAimGroup(__modV86SkyboxGroup(__modV86AvatarGroup(__modV46ManualRageSelector(__modV19GroupESP(group,value040)),value040)))
         end
         function tab:AddLeftTabbox(value042)
             local box=tab:AddTabbox({ Name = value042, Side = 1 })
@@ -495715,7 +495740,6 @@ end
 end
 __ookiiTamatamaState.RuntimeCleanups.UnkoModeStop=function() __ookiiTamatamaState.UnkoMode.SetEnabled(false) end
 end
-    end
     local function setter(v)
         if env.__MOD_UNKO_CONTROLLER~=__ookiiTamatamaState then return end
         if v==true then
@@ -501100,6 +501124,84 @@ do
     end)
     if type(library)=='table' and typeof(library.ScreenGui)=='Instance' then
         library.ScreenGui.Destroying:Connect(function() alive=false end)
+    end
+end
+
+-- v113: Anti Aim Visualize. Local-only Motor6D pose, never rewrites the
+-- HumanoidRootPart CFrame or camera. The native anti-aim remains authoritative.
+do
+    local env=(getgenv and getgenv()) or _G
+    local player=game:GetService('Players').LocalPlayer
+    local runService=game:GetService('RunService')
+    local alive=true
+    local requested=false
+    local lastRoot=nil
+    local lastNeck=nil
+    local spinStart=os.clock()
+    local function registry(id,option)
+        local items=rawget(env,option and 'Options' or 'Toggles')
+        return type(items)=='table' and items[id] or nil
+    end
+    local function value(id,option,fallback)
+        local item=registry(id,option)
+        return item and item.Value~=nil and item.Value or fallback
+    end
+    local function restore()
+        if lastRoot and lastRoot.Parent then pcall(function() lastRoot.Transform=CFrame.new() end) end
+        if lastNeck and lastNeck.Parent then pcall(function() lastNeck.Transform=CFrame.new() end) end
+        lastRoot,lastNeck=nil,nil
+    end
+    env.__MOD_V113_ANTI_VISUALIZE_SET=function(on)
+        requested=on==true
+        if not requested then restore() end
+    end
+    local function update()
+        local visual=registry('anti_aim_visualize',false)
+        local on=(visual and visual.Value==true) or (not visual and requested)
+        if not on or value('anti_aim_enabled',false,false)~=true then restore();return end
+        local character=player and player.Character
+        local humanoid=character and character:FindFirstChildOfClass('Humanoid')
+        local hrp=character and character:FindFirstChild('HumanoidRootPart')
+        if not (humanoid and humanoid.Health>0 and hrp) then restore();return end
+        local root=hrp:FindFirstChild('RootJoint') or (character:FindFirstChild('LowerTorso') and character.LowerTorso:FindFirstChild('Root'))
+        local head=character:FindFirstChild('Head')
+        local neck=head and (head:FindFirstChild('Neck') or (character:FindFirstChild('UpperTorso') and character.UpperTorso:FindFirstChild('Neck')) or (character:FindFirstChild('Torso') and character.Torso:FindFirstChild('Neck')))
+        if root and not root:IsA('Motor6D') then root=nil end
+        if neck and not neck:IsA('Motor6D') then neck=nil end
+        if lastRoot~=root or lastNeck~=neck then restore();lastRoot=root;lastNeck=neck end
+        local yawMode=tostring(value('anti_aim_yaw',true,'backwards')):lower()
+        local pitchMode=tostring(value('anti_aim_pitch',true,'none')):lower()
+        local yaw=0
+        if yawMode:find('spin',1,true) then yaw=((os.clock()-spinStart)*180)%360
+        elseif yawMode:find('jitter',1,true) then yaw=(math.floor(os.clock()*6)%2==0) and 90 or -90
+        elseif yawMode:find('custom',1,true) then yaw=tonumber(value('anti_aim_custom_yaw',true,0)) or 0
+        elseif yawMode:find('back',1,true) or yawMode:find('180',1,true) then yaw=180
+        elseif yawMode:find('left',1,true) then yaw=-90
+        elseif yawMode:find('right',1,true) then yaw=90 end
+        local pitch=0
+        if pitchMode:find('custom',1,true) then pitch=tonumber(value('anti_aim_custom_pitch',true,0)) or 0
+        elseif pitchMode:find('up',1,true) then pitch=-80
+        elseif pitchMode:find('down',1,true) then pitch=80 end
+        if root then root.Transform=CFrame.Angles(0,math.rad(yaw),0) end
+        if neck then neck.Transform=CFrame.Angles(math.rad(pitch),0,0) end
+    end
+    -- Apply after Animator writes Transform; simulation remains unchanged.
+    local connection=runService.PreSimulation:Connect(function()
+        if not alive then return end
+        local ok,err=pcall(update)
+        if not ok and not env.__MOD_V113_ANTI_VIS_WARNED then
+            env.__MOD_V113_ANTI_VIS_WARNED=true
+            warn('[Anti Aim Visualize] '..tostring(err))
+        end
+    end)
+    local library=rawget(env,'Library')
+    if type(library)=='table' and typeof(library.ScreenGui)=='Instance' then
+        library.ScreenGui.Destroying:Connect(function()
+            alive=false
+            connection:Disconnect()
+            restore()
+            env.__MOD_V113_ANTI_VISUALIZE_SET=nil
+        end)
     end
 end
 
