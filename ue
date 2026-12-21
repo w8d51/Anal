@@ -4720,9 +4720,11 @@ function Native.tab(captures)
                 local f=rawget(env,'__MOD_V15_VISUAL_SET')
                 if type(f)=='function' then pcall(f,k,v) end
             end
-            local aura=effect:AddToggle('mod_v15_aura_enabled',{Text='Particle Aura',Default=false,Callback=function(v) set('aura',v) end})
-            __modV24AttachColor(aura,'mod_v15_aura_color','Aura Color',Color3.new(1,1,1),function(v) set('auraColor',v) end)
+            local aura=effect:AddToggle('mod_v15_aura_enabled',{Text='Aura',Default=false,Callback=function(v) set('aura',v) end})
+            __modV24AttachColor(aura,'mod_v15_aura_color','Aura Color',Color3.fromRGB(133,220,255),function(v) set('auraColor',v) end)
             effect:AddDropdown('mod_v15_aura_type',{Text='Aura Type',Values={'angel','starlight','heavenly','ribbon','sakura','wind','flow','star'},Default='angel',AllowNull=false,Callback=function(v) set('auraType',v) end})
+            effect:AddToggle('mod_v15_aura_everyone',{Text='You too',Default=false,Callback=function(v) set('auraEveryone',v) end})
+            effect:AddSlider('mod_v15_aura_transparency',{Text='Aura Transparency',Default=0,Min=0,Max=100,Rounding=2,Suffix='%',Callback=function(v) set('auraTransparency',v) end})
             local trail=effect:AddToggle('mod_v15_trail_enabled',{Text='Trail',Default=false,Callback=function(v) set('trail',v) end})
             __modV24AttachColor(trail,'mod_v15_trail_color_1','Trail Color',Color3.new(1,1,1),function(v) set('color',v) end)
             __modV24AttachColor(trail,'mod_v15_trail_color_2','Trail End Color',Color3.new(1,1,1),function(v) set('color2',v) end)
@@ -495760,155 +495762,562 @@ local function __modVisualEffectsV15()
     local env=(getgenv and getgenv()) or _G
     local players=game:GetService('Players')
     local run=game:GetService('RunService')
-    local me=players.LocalPlayer
-    if not me then return end
-    local presets={
-        angel='rbxassetid://97658130917593',starlight='rbxassetid://134645216613107',
-        heavenly='rbxassetid://139300897520961',ribbon='rbxassetid://132069507632161',
-        sakura='rbxassetid://81755778619404',wind='rbxassetid://80694081850877',
-        flow='rbxassetid://119913533725648',star='rbxassetid://73754563740680'
-    }
-    local state={aura=false,auraType='angel',trail=false,rainbow=false,
-        lifetime=1.6,width=0.1,transparency=0,color=Color3.new(1,1,1),
-        color2=Color3.new(1,1,1),auraColor=Color3.new(1,1,1)}
-    local attached,trail,trailAttachments,templateCache={},nil,{},{}
+    local LP=players.LocalPlayer
+    if not LP then return end
     local active=true
-    local token=0
     local connections={}
-    local function clearAura()
-        for _,obj in ipairs(attached) do pcall(function() obj:Destroy() end) end
-        table.clear(attached)
-    end
+local AURA_COLOR = Color3.fromRGB(133,220,255)
+local AURA_ASSETS = {
+starlight='rbxassetid://134645216613107',
+heavenly='rbxassetid://139300897520961',
+ribbon='rbxassetid://132069507632161',
+sakura='rbxassetid://81755778619404',
+angel='rbxassetid://97658130917593',
+wind='rbxassetid://80694081850877',
+flow='rbxassetid://119913533725648',
+star='rbxassetid://73754563740680',
+}
+local AURA_NAMES = {'angel','starlight','heavenly','ribbon','sakura','wind','flow','star'}
+local auraSelected='angel'
+local auraEnabled=false
+local auraEveryone=false
+local auraOtherPlayers={}
+local auraOtherPlayerAdded=nil
+local auraOtherPlayerRemoving=nil
+local auraObjects={}
+local auraTemplate=nil
+local auraConnection=nil
+local auraTickConnection=nil
+local auraTickAccumulator=0
+local auraHost=nil
+local auraGeneration=0
+local auraCache={}
+local auraTransparency=0
+local auraOriginals=setmetatable({},{__mode='k'})
+local function auraFadeSequence(original,amount)
+local keys={}
+for _,point in ipairs(original.Keypoints) do
+keys[#keys+1]=NumberSequenceKeypoint.new(point.Time,math.clamp(point.Value+(1-point.Value)*amount,0,1),math.max(0,point.Envelope*(1-amount)))
+end
+return NumberSequence.new(keys)
+end
+local function applyAuraOpacity(root)
+local function apply(obj)
+if obj:IsA('ParticleEmitter') or obj:IsA('Beam') or obj:IsA('Trail') then
+local original=auraOriginals[obj]
+if not original then original={Sequence=obj.Transparency};auraOriginals[obj]=original end
+obj.Transparency=auraFadeSequence(original.Sequence,auraTransparency)
+elseif obj:IsA('PointLight') or obj:IsA('SpotLight') or obj:IsA('SurfaceLight') then
+local original=auraOriginals[obj]
+if not original then original={Brightness=obj.Brightness};auraOriginals[obj]=original end
+obj.Brightness=original.Brightness*(1-auraTransparency)
+end
+end
+apply(root)
+for _,obj in ipairs(root:GetDescendants()) do apply(obj) end
+end
+local function clearAura()
+for _,obj in ipairs(auraObjects) do pcall(function() obj:Destroy() end) end
+table.clear(auraObjects)
+end
+local function tintAura(root,templateOnly)
+local seq=ColorSequence.new(AURA_COLOR)
+local function tint(obj)
+if obj:IsA('ParticleEmitter') or obj:IsA('Beam') or obj:IsA('Trail') then obj.Color=seq end
+if obj:IsA('PointLight') then obj.Color=AURA_COLOR end
+end
+tint(root)
+for _,obj in ipairs(root:GetDescendants()) do tint(obj) end
+if not templateOnly then applyAuraOpacity(root) end
+end
+local function scaleAuraAttachments(effect,templatePart,targetPart)
+if not templatePart:IsA('BasePart') or not targetPart:IsA('BasePart') then return end
+local name=targetPart.Name:lower()
+local isFoot=name:find('foot',1,true)~=nil
+or name:find('lowerleg',1,true)~=nil
+or name=='left leg' or name=='right leg'
+if not isFoot then return end
+local sourceSize=templatePart.Size
+local targetSize=targetPart.Size
+local sx=math.clamp(targetSize.X/math.max(0.05,sourceSize.X),0.15,4)
+local sy=math.clamp(targetSize.Y/math.max(0.05,sourceSize.Y),0.15,4)
+local sz=math.clamp(targetSize.Z/math.max(0.05,sourceSize.Z),0.15,4)
+local function adjust(attachment)
+if not attachment:IsA('Attachment') then return end
+local original=attachment.Position
+local y=math.max(original.Y*sy,-targetSize.Y*0.5+0.025)
+attachment.Position=Vector3.new(original.X*sx,y,original.Z*sz)
+end
+adjust(effect)
+for _,obj in ipairs(effect:GetDescendants()) do adjust(obj) end
+end
+local AURA_BODY_GROUPS={
+head={'Head'},
+torso={'Torso','UpperTorso','LowerTorso','HumanoidRootPart','Root'},
+larm={'Left Arm','LeftUpperArm','LeftLowerArm','LeftHand'},
+rarm={'Right Arm','RightUpperArm','RightLowerArm','RightHand'},
+lleg={'Left Leg','LeftUpperLeg','LeftLowerLeg','LeftFoot'},
+rleg={'Right Leg','RightUpperLeg','RightLowerLeg','RightFoot'},
+}
+local auraBodyIndex={}
+for group,names in pairs(AURA_BODY_GROUPS) do
+for _,name in ipairs(names) do auraBodyIndex[name]=group end
+end
+local function auraFindCenter(model)
+local root=model.PrimaryPart
+if root and root:IsA('BasePart') then return root end
+local chosen,volume=nil,-1
+for _,part in ipairs(model:GetDescendants()) do
+if part:IsA('BasePart') then
+local size=part.Size
+local nextVolume=size.X*size.Y*size.Z
+if nextVolume>volume then chosen,volume=part,nextVolume end
+end
+end
+return chosen
+end
+local function auraFindPart(model,name,center)
+local direct=model:FindFirstChild(name,true)
+if direct and direct:IsA('BasePart') then return direct end
+local group=auraBodyIndex[name]
+if group then
+for _,alias in ipairs(AURA_BODY_GROUPS[group]) do
+local part=model:FindFirstChild(alias,true)
+if part and part:IsA('BasePart') then return part end
+end
+end
+return center
+end
+local function auraStrip(effect)
+if effect:IsA('BasePart') or effect:IsA('Decal') or effect:IsA('Texture') or effect:IsA('SpecialMesh') or effect:IsA('SurfaceAppearance') then
+effect:Destroy()
+return false
+end
+for _,obj in ipairs(effect:GetDescendants()) do
+if obj:IsA('BasePart') or obj:IsA('Decal') or obj:IsA('Texture') or obj:IsA('SpecialMesh') or obj:IsA('SurfaceAppearance') or obj:IsA('Model') then
+pcall(function() obj:Destroy() end)
+end
+end
+return true
+end
+local AURA_MAX_PARTICLE_SIZE=1.5
+local auraDropLogged={}
+local function auraIsShard(obj)
+if not obj:IsA('ParticleEmitter') then return false end
+local biggest=0
+for _,point in ipairs(obj.Size.Keypoints) do if point.Value>biggest then biggest=point.Value end end
+local drop=biggest<=AURA_MAX_PARTICLE_SIZE
+local key=obj.Name..'|'..tostring(obj.Texture)
+if not auraDropLogged[key] then
+auraDropLogged[key]=true
+warn('[Ookii Aura] '..(drop and 'dropped' or 'kept')..' '..obj.Name..' size='..tostring(biggest)..' texture='..tostring(obj.Texture))
+end
+return drop
+end
+local function auraStripShards(root)
+if auraIsShard(root) then return false end
+for _,obj in ipairs(root:GetDescendants()) do
+if auraIsShard(obj) then pcall(function() obj:Destroy() end) end
+end
+return true
+end
+local function auraClaim(seen,target,sourceName)
+if target.Name==sourceName then return true,false end
+local lowered=sourceName:lower()
+local kind=(lowered:find('foot',1,true) or lowered:find('lowerleg',1,true)) and 'foot' or 'body'
+local slot=seen[target]
+if not slot then slot={};seen[target]=slot end
+if slot[kind] then return false,false end
+slot[kind]=true
+return true,kind=='foot'
+end
+local function auraResolveHost()
+local fake=rawget(_G,'FAKE_MODEL_RIG')
+if typeof(fake)=='Instance' and fake:IsA('Model') and fake.Parent then return fake,true end
+local char=LP.Character
+local clones=rawget(_G,'BACKTRACK_CLONES')
+local viewport=rawget(_G,'VIEWPORT_CLONE')
+local function valid(model)
+return model and model:IsA('Model') and model.Parent and model~=viewport
+and not (type(clones)=='table' and clones[model]) and not model:GetAttribute('1')
+end
+if valid(char) then return char,false end
+local playersFolder=workspace:FindFirstChild('Players')
+local searchRoots={workspace,playersFolder}
+for _,root in ipairs(searchRoots) do
+for _,model in ipairs(root:GetChildren()) do
+if model.Name==LP.Name and valid(model) and model:FindFirstChild('HumanoidRootPart',true) then
+return model,false
+end
+end
+end
+return nil,false
+end
+local function applyAura()
+if not auraEnabled or not auraTemplate or not active then return end
+clearAura()
+auraHost=nil
+local host,isFake=auraResolveHost()
+if not host then return end
+local center=isFake and auraFindCenter(host) or nil
+local seen={}
+for _,sourcePart in ipairs(auraTemplate:GetChildren()) do
+local target=auraFindPart(host,sourcePart.Name,center)
+local allowed,isFoot=true,false
+if target and target:IsA('BasePart') and not isFake then allowed,isFoot=auraClaim(seen,target,sourcePart.Name) end
+if allowed and target and target:IsA('BasePart') then
+for _,source in ipairs(sourcePart:GetChildren()) do
+local ok,effect=pcall(function() return source:Clone() end)
+if ok and effect and not auraStrip(effect) then effect=nil end
+if ok and effect then
+if isFoot then scaleAuraAttachments(effect,sourcePart,target) end
+tintAura(effect)
+if auraStripShards(effect) then
+effect.Parent=target
+auraObjects[#auraObjects+1]=effect
+else
+pcall(function() effect:Destroy() end)
+end
+end
+end
+end
+end
+auraHost=host
+end
+local function auraSync()
+if not auraEnabled or not active then return end
+local host=auraResolveHost()
+if host~=auraHost then
+applyAura()
+return
+end
+if not host then return end
+for _,effect in ipairs(auraObjects) do
+if not effect.Parent then applyAura(); return end
+end
+end
+local auraPlayersService=game:GetService('Players')
+local function clearPeerAura(player,removeConnections)
+local rec=auraOtherPlayers[player]
+if not rec then return end
+rec.FadeToken=(rec.FadeToken or 0)+1
+rec.Fading=false
+for _,conn in ipairs(rec.CharacterConnections or {}) do pcall(function() conn:Disconnect() end) end
+table.clear(rec.CharacterConnections)
+for _,obj in ipairs(rec.Objects) do pcall(function() obj:Destroy() end) end
+table.clear(rec.Objects)
+for _,part in ipairs(rec.FadeParts or {}) do pcall(function() part:Destroy() end) end
+table.clear(rec.FadeParts)
+rec.Character=nil
+if removeConnections then
+for _,conn in ipairs(rec.Connections) do pcall(function() conn:Disconnect() end) end
+auraOtherPlayers[player]=nil
+end
+end
+local function beginPeerAuraDeathFade(player)
+local rec=auraOtherPlayers[player]
+if not rec or rec.Fading or not auraEveryone or #rec.Objects==0 then return end
+rec.Fading=true
+rec.FadeToken=(rec.FadeToken or 0)+1
+local token=rec.FadeToken
+local proxyByPart={}
+local baseline={}
+local function saveVisual(obj)
+if obj:IsA('ParticleEmitter') or obj:IsA('Trail') or obj:IsA('Beam') then
+baseline[obj]={Sequence=obj.Transparency}
+if obj:IsA('ParticleEmitter') then obj.Enabled=false end
+elseif obj:IsA('PointLight') or obj:IsA('SpotLight') or obj:IsA('SurfaceLight') then
+baseline[obj]={Brightness=obj.Brightness}
+end
+end
+for _,effect in ipairs(rec.Objects) do
+if effect and effect.Parent then
+local parent=effect.Parent
+if parent:IsA('BasePart') then
+local anchor=proxyByPart[parent]
+if not anchor then
+anchor=Instance.new('Part')
+anchor.Name='OokiiAuraDeathFadeAnchor'
+anchor.Size=parent.Size
+anchor.CFrame=parent.CFrame
+anchor.Transparency=1
+anchor.Anchored=true
+anchor.CanCollide=false
+anchor.CanTouch=false
+anchor.CanQuery=false
+anchor.Parent=workspace
+proxyByPart[parent]=anchor
+rec.FadeParts[#rec.FadeParts+1]=anchor
+end
+effect.Parent=anchor
+end
+saveVisual(effect)
+for _,descendant in ipairs(effect:GetDescendants()) do saveVisual(descendant) end
+end
+end
+task.spawn(function()
+for frame=1,12 do
+if rec.FadeToken~=token or auraOtherPlayers[player]~=rec then return end
+local amount=frame/12
+for obj,props in pairs(baseline) do
+if obj.Parent then
+pcall(function()
+if props.Sequence then obj.Transparency=auraFadeSequence(props.Sequence,amount) end
+if props.Brightness then obj.Brightness=props.Brightness*(1-amount) end
+end)
+end
+end
+task.wait(1.05/12)
+end
+if rec.FadeToken==token and auraOtherPlayers[player]==rec then clearPeerAura(player,false) end
+end)
+end
+local function applyPeerAura(player,character)
+if not auraEveryone or not auraTemplate or not active then return end
+if player==LP or player.Parent~=auraPlayersService or player.Character~=character then return end
+local rec=auraOtherPlayers[player]
+if not rec then return end
+if rec.Character==character and #rec.Objects>0 then return end
+clearPeerAura(player,false)
+rec.Character=character
+local hum=character:FindFirstChildOfClass('Humanoid')
+if hum then
+rec.CharacterConnections[#rec.CharacterConnections+1]=hum.Died:Connect(function()
+if rec.Character==character then beginPeerAuraDeathFade(player) end
+end)
+end
+local parts={}
+for _,part in ipairs(character:GetChildren()) do
+if part:IsA('BasePart') then parts[part.Name]=part end
+end
+local count=0
+local seen={}
+for _,sourcePart in ipairs(auraTemplate:GetChildren()) do
+if count>=18 then break end
+local target=auraFindPart(character,sourcePart.Name,nil)
+if target and not auraClaim(seen,target,sourcePart.Name) then target=nil end
+if target then
+for _,source in ipairs(sourcePart:GetChildren()) do
+if count>=18 then break end
+if source:IsA('Attachment') or source:IsA('ParticleEmitter') or source:IsA('Beam') or source:IsA('Trail') then
+local ok,clone=pcall(function() return source:Clone() end)
+if ok and clone and not auraStrip(clone) then clone=nil end
+if ok and clone then
+clone.Name='OokiiPeerAura'
+scaleAuraAttachments(clone,sourcePart,target)
+tintAura(clone)
+local function limitParticles(obj)
+if obj:IsA('ParticleEmitter') then
+obj.Rate=math.min(obj.Rate,12)
+elseif obj:IsA('PointLight') then
+obj.Brightness=math.min(obj.Brightness,0.65)
+end
+end
+limitParticles(clone)
+for _,child in ipairs(clone:GetDescendants()) do limitParticles(child) end
+if auraStripShards(clone) then
+clone.Parent=target
+rec.Objects[#rec.Objects+1]=clone
+count+=1
+else
+pcall(function() clone:Destroy() end)
+end
+end
+end
+end
+end
+end
+end
+local function watchPeerAura(player)
+if player==LP or auraOtherPlayers[player] or not auraEveryone then return end
+local rec={Character=nil,Objects={},Connections={},CharacterConnections={},FadeParts={},Fading=false,FadeToken=0}
+auraOtherPlayers[player]=rec
+rec.Connections[#rec.Connections+1]=player.CharacterAdded:Connect(function(character)
+if not auraEveryone then return end
+task.delay(0.4,function()
+if auraOtherPlayers[player]==rec then applyPeerAura(player,character) end
+end)
+end)
+rec.Connections[#rec.Connections+1]=player.CharacterRemoving:Connect(function(character)
+if rec.Character==character then beginPeerAuraDeathFade(player) end
+end)
+if player.Character then
+applyPeerAura(player,player.Character)
+local character=player.Character
+task.delay(.4,function()
+if auraEveryone and auraOtherPlayers[player]==rec and player.Character==character then
+applyPeerAura(player,character)
+end
+end)
+end
+end
+local function clearAllPeerAuras()
+for player in pairs(auraOtherPlayers) do clearPeerAura(player,true) end
+end
+local function refreshAura()
+auraGeneration+=1
+local generation=auraGeneration
+clearAura()
+auraHost=nil
+for player in pairs(auraOtherPlayers) do clearPeerAura(player,false) end
+auraTemplate=nil
+if not auraEnabled and not auraEveryone then return end
+local selected=auraSelected
+task.spawn(function()
+local template=auraCache[selected]
+if not template then
+local ok,objects=pcall(game.GetObjects,game,AURA_ASSETS[selected])
+if not ok or type(objects)~='table' or not objects[1] then
+if generation==auraGeneration then warn('[Ookii Tamatama Aura] Asset unavailable: '..tostring(selected)) end
+return
+end
+template=objects[1]
+auraCache[selected]=template
+end
+if generation~=auraGeneration or (not auraEnabled and not auraEveryone) then return end
+auraTemplate=template
+tintAura(template,true)
+if auraEnabled then applyAura() end
+if auraEveryone then
+for player in pairs(auraOtherPlayers) do
+if player.Character then applyPeerAura(player,player.Character) end
+end
+end
+end)
+end
+local function stopAura()
+auraEnabled=false
+if auraConnection then auraConnection:Disconnect();auraConnection=nil end
+if auraTickConnection then auraTickConnection:Disconnect();auraTickConnection=nil end
+clearAura()
+auraHost=nil
+if not auraEveryone then
+auraGeneration+=1
+auraTemplate=nil
+end
+end
+local function startAura()
+if auraEnabled then return end
+auraEnabled=true
+auraConnection=LP.CharacterAdded:Connect(function()
+task.delay(0.5,function()
+if auraEnabled and active then applyAura() end
+end)
+end)
+auraTickAccumulator=0
+auraTickConnection=run.Heartbeat:Connect(function(dt)
+auraTickAccumulator+=dt
+if auraTickAccumulator<0.2 then return end
+auraTickAccumulator=0
+auraSync()
+end)
+if auraTemplate then task.defer(applyAura)
+else refreshAura() end
+end
+local function setAuraEveryone(value)
+value=value==true
+if auraEveryone==value then return end
+auraEveryone=value
+if value then
+auraOtherPlayerAdded=auraPlayersService.PlayerAdded:Connect(watchPeerAura)
+auraOtherPlayerRemoving=auraPlayersService.PlayerRemoving:Connect(function(player)
+clearPeerAura(player,true)
+end)
+for _,player in ipairs(players:GetPlayers()) do watchPeerAura(player) end
+if auraTemplate then
+for player in pairs(auraOtherPlayers) do
+if player.Character then applyPeerAura(player,player.Character) end
+end
+else
+refreshAura()
+end
+else
+if auraOtherPlayerAdded then auraOtherPlayerAdded:Disconnect();auraOtherPlayerAdded=nil end
+if auraOtherPlayerRemoving then auraOtherPlayerRemoving:Disconnect();auraOtherPlayerRemoving=nil end
+clearAllPeerAuras()
+if not auraEnabled then
+auraGeneration+=1
+auraTemplate=nil
+end
+end
+end
+local function stopAllAuras()
+setAuraEveryone(false)
+stopAura()
+for _,asset in pairs(auraCache) do pcall(function() asset:Destroy() end) end
+table.clear(auraCache)
+auraTemplate=nil
+auraHost=nil
+end
+
+    local trailState={enabled=false,rainbow=false,lifetime=1.6,width=0.1,transparency=0,color=Color3.new(1,1,1),color2=Color3.new(1,1,1)}
+    local trail, trailAttachments=nil,{}
     local function clearTrail()
         if trail then pcall(function() trail:Destroy() end);trail=nil end
         for _,obj in ipairs(trailAttachments) do pcall(function() obj:Destroy() end) end
         table.clear(trailAttachments)
     end
-    local function root()
-        local c=me.Character
-        return c and c:FindFirstChild('HumanoidRootPart')
-    end
     local function applyTrail()
         clearTrail()
-        if not state.trail or not active then return end
-        local r=root();if not r then return end
-        local a=Instance.new('Attachment');a.Name='ModV15TrailTop';a.Position=Vector3.new(0,1,0);a.Parent=r
-        local b=Instance.new('Attachment');b.Name='ModV15TrailBottom';b.Position=Vector3.new(0,-1,0);b.Parent=r
+        if not active or not trailState.enabled then return end
+        local character=LP.Character
+        local root=character and character:FindFirstChild('HumanoidRootPart')
+        if not root then return end
+        local a=Instance.new('Attachment');a.Name='ModV15TrailTop';a.Position=Vector3.new(0,1,0);a.Parent=root
+        local b=Instance.new('Attachment');b.Name='ModV15TrailBottom';b.Position=Vector3.new(0,-1,0);b.Parent=root
         trailAttachments={a,b}
         local t=Instance.new('Trail')
         t.Name='ModV15PlayerTrail';t.Attachment0=a;t.Attachment1=b
-        t.Color=ColorSequence.new(state.color,state.color2)
-        t.Transparency=NumberSequence.new(math.clamp(state.transparency,0,1))
-        t.Lifetime=state.lifetime;t.FaceCamera=true;t.LightEmission=0.2;t.Brightness=10
-        t.WidthScale=NumberSequence.new({NumberSequenceKeypoint.new(0,state.width),NumberSequenceKeypoint.new(1,0)})
-        t.Parent=r;trail=t
-    end
-    local function installAuraFromTemplate(asset)
-        local character=me.Character
-        local r=root()
-        if not character or not r then return end
-        local max=0
-        local function chooseParent(obj)
-            local node=obj.Parent
-            while node and node~=asset do
-                local name=tostring(node.Name):lower()
-                if name=='head' or name=='face' or name:find('head',1,true) then
-                    return character:FindFirstChild('Head') or r
-                end
-                if name=='uppertorso' or name=='torso' or name=='chest' then
-                    return character:FindFirstChild('UpperTorso') or character:FindFirstChild('Torso') or r
-                end
-                if name=='lowertorso' or name=='hips' then
-                    return character:FindFirstChild('LowerTorso') or r
-                end
-                node=node.Parent
-            end
-            local attName=tostring(obj.Name):lower()
-            if attName:find('head',1,true) or attName:find('halo',1,true)
-                or attName:find('crown',1,true) or attName:find('face',1,true) then
-                return character:FindFirstChild('Head') or r
-            end
-            return r
-        end
-        local function recolor(part)
-            for _,effect in ipairs(part:GetDescendants()) do
-                if effect:IsA('ParticleEmitter') or effect:IsA('Beam') or effect:IsA('Trail') then
-                    effect.Color=ColorSequence.new(state.auraColor)
-                elseif effect:IsA('PointLight') then effect.Color=state.auraColor end
-            end
-        end
-        local function install(obj)
-            if max>=75 then return end
-            if obj:IsA('Attachment') then
-                local copy=obj:Clone()
-                for _,nested in ipairs(copy:GetDescendants()) do
-                    if nested:IsA('BaseScript') then pcall(function() nested:Destroy() end) end
-                end
-                recolor(copy)
-                -- A template Head attachment needs Head-relative coordinates, not HRP-relative offsets.
-                local host=chooseParent(obj)
-                local pos=copy.Position
-                if pos.Magnitude>10 then copy.Position=Vector3.zero end
-                copy.Parent=host
-                attached[#attached+1]=copy
-                max+=1
-            elseif obj:IsA('ParticleEmitter') or obj:IsA('PointLight') then
-                local copy=obj:Clone()
-                if copy:IsA('ParticleEmitter') then copy.Color=ColorSequence.new(state.auraColor)
-                else copy.Color=state.auraColor end
-                copy.Parent=chooseParent(obj)
-                attached[#attached+1]=copy
-                max+=1
-            elseif obj:IsA('Beam') or obj:IsA('Trail') then
-                -- Detached beams are meaningless; attached beams are cloned with attachments.
-            else
-                for _,child in ipairs(obj:GetChildren()) do install(child) end
-            end
-        end
-        install(asset)
-    end
-    local function applyAura()
-        token+=1
-        local mine=token
-        clearAura()
-        if not state.aura or not active then return end
-        local kind=state.auraType
-        task.spawn(function()
-            local source=templateCache[kind]
-            if not source then
-                local ok,result=pcall(game.GetObjects,game,presets[kind] or presets.angel)
-                if ok and type(result)=='table' and result[1] then source=result[1];templateCache[kind]=source end
-            end
-            if not active or mine~=token or not state.aura or not source then return end
-            installAuraFromTemplate(source)
-        end)
-    end
-    local function refresh()
-        applyAura();applyTrail()
+        t.Color=ColorSequence.new(trailState.color,trailState.color2)
+        t.Transparency=NumberSequence.new(trailState.transparency)
+        t.Lifetime=trailState.lifetime;t.FaceCamera=true;t.LightEmission=0.2;t.Brightness=10
+        t.WidthScale=NumberSequence.new({NumberSequenceKeypoint.new(0,trailState.width),NumberSequenceKeypoint.new(1,0)})
+        t.Parent=root;trail=t
     end
     local function set(k,v)
         if not active then return end
-        if k=='aura' or k=='trail' or k=='rainbow' then state[k]=v==true
+        if k=='aura' then
+            if v then startAura() else stopAura() end
         elseif k=='auraType' then
             if type(v)=='table' then v=v[1] end
-            if not presets[v] then return end
-            state[k]=v
-        elseif k=='auraColor' or k=='color' or k=='color2' then
+            if AURA_ASSETS[v] and v~=auraSelected then
+                auraSelected=v
+                if auraEnabled or auraEveryone then refreshAura() end
+            end
+        elseif k=='auraColor' then
             if typeof(v)~='Color3' then return end
-            state[k]=v
-        elseif k=='lifetime' then state.lifetime=math.clamp(tonumber(v) or 1.6,0.1,5)
-        elseif k=='width' then state.width=math.clamp(tonumber(v) or 0.1,0.01,2.5)
-        elseif k=='transparency' then state.transparency=math.clamp((tonumber(v) or 0)/100,0,1)
-        else return end
-        if k=='aura' or k=='auraType' or k=='auraColor' then applyAura() else applyTrail() end
+            AURA_COLOR=v
+            if auraTemplate then tintAura(auraTemplate,true) end
+            for _,obj in ipairs(auraObjects) do if obj.Parent then tintAura(obj) end end
+            for _,rec in pairs(auraOtherPlayers) do
+                for _,obj in ipairs(rec.Objects) do if obj.Parent then tintAura(obj) end end
+            end
+        elseif k=='auraEveryone' then
+            setAuraEveryone(v)
+        elseif k=='auraTransparency' then
+            auraTransparency=math.clamp((tonumber(v) or 0)/100,0,1)
+            for _,obj in ipairs(auraObjects) do if obj.Parent then applyAuraOpacity(obj) end end
+            for _,rec in pairs(auraOtherPlayers) do
+                for _,obj in ipairs(rec.Objects) do if obj.Parent then applyAuraOpacity(obj) end end
+            end
+        elseif k=='trail' or k=='rainbow' then
+            trailState[k=='trail' and 'enabled' or 'rainbow']=v==true
+            if k=='trail' then applyTrail() end
+        elseif k=='color' or k=='color2' then
+            if typeof(v)~='Color3' then return end
+            trailState[k]=v;applyTrail()
+        elseif k=='lifetime' then trailState.lifetime=math.clamp(tonumber(v) or 1.6,0.1,5);applyTrail()
+        elseif k=='width' then trailState.width=math.clamp(tonumber(v) or 0.1,0.01,2.5);applyTrail()
+        elseif k=='transparency' then trailState.transparency=math.clamp((tonumber(v) or 0)/100,0,1);applyTrail()
+        end
     end
     env.__MOD_V15_VISUAL_SET=set
-    connections[#connections+1]=me.CharacterAdded:Connect(function()
-        task.delay(0.35,function() if active then refresh() end end)
+    connections[#connections+1]=LP.CharacterAdded:Connect(function()
+        task.delay(0.35,function() if active then applyTrail() end end)
     end)
     local update=0
     connections[#connections+1]=run.Heartbeat:Connect(function(dt)
-        if not active or not state.trail or not state.rainbow or not trail or not trail.Parent then return end
+        if not active or not trailState.enabled or not trailState.rainbow or not trail or not trail.Parent then return end
         update+=dt
         if update<1/25 then return end
         update=0
@@ -495917,8 +496326,9 @@ local function __modVisualEffectsV15()
     end)
     local lib=rawget(env,'Library')
     if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
-        lib.ScreenGui.Destroying:Connect(function()
-            active=false;token+=1;clearAura();clearTrail()
+        connections[#connections+1]=lib.ScreenGui.Destroying:Connect(function()
+            active=false
+            stopAllAuras();clearTrail()
             for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
             if env.__MOD_V15_VISUAL_SET==set then env.__MOD_V15_VISUAL_SET=nil end
         end)
@@ -495926,18 +496336,25 @@ local function __modVisualEffectsV15()
     local toggles=rawget(env,'Toggles')
     local options=rawget(env,'Options')
     if type(toggles)=='table' then
-        for id,k in pairs({mod_v15_aura_enabled='aura',mod_v15_trail_enabled='trail',mod_v15_trail_rainbow='rainbow'}) do
+        for id,k in pairs({mod_v15_trail_enabled='trail',mod_v15_trail_rainbow='rainbow'}) do
             local t=toggles[id];if t then set(k,t.Value) end
         end
     end
     if type(options)=='table' then
         local t=options.mod_v15_aura_type;if t then set('auraType',t.Value) end
+        local opacity=options.mod_v15_aura_transparency;if opacity then set('auraTransparency',opacity.Value) end
         for id,key in pairs({mod_v15_aura_color='auraColor',mod_v15_trail_color_1='color',mod_v15_trail_color_2='color2'}) do
             local opt=options[id];if opt and typeof(opt.Value)=='Color3' then set(key,opt.Value) end
         end
+        for id,key in pairs({mod_v15_trail_lifetime='lifetime',mod_v15_trail_width='width',mod_v15_trail_transparency='transparency'}) do
+            local opt=options[id];if opt then set(key,opt.Value) end
+        end
+    end
+    if type(toggles)=='table' then
+        local own=toggles.mod_v15_aura_enabled;if own then set('aura',own.Value) end
+        local everyone=toggles.mod_v15_aura_everyone;if everyone then set('auraEveryone',everyone.Value) end
     end
 end
-
 
 local function __modAntiCounterFollow()
     local env=(getgenv and getgenv()) or _G
@@ -496757,9 +497174,10 @@ local function __modV19MeleeRange()
     local LP=Players.LocalPlayer
     if not LP then return end
     local rt={Alive=true,Range=10,ContextWindow=0.55,SlowWeaponBuffer=1.25,
-        TargetCacheWindow=0.12,EnableCameraHook=true,EnableBlink=false,
+        TargetCacheWindow=0.06,EnableCameraHook=true,EnableBlink=false,
         Hooks={},EncoderHooks={},Target=nil,TargetUntil=0,
         LastTarget=nil,LastTargetAt=0,LastTargetWindow=0,LastWeaponDelay=0,
+        ActiveAttackUntil=0,LastContextRefresh=0,
         EncodeCalls=0,CamCalls=0,Patched=0,CamPatched=0,
         InstallStarted=os.clock()}
     env.__MOD_OOKII_MELEE_RUNTIME=rt
@@ -496798,12 +497216,24 @@ local function __modV19MeleeRange()
     end
     local function attackDelay(item)
         local info=type(item)=='table' and item.Info
-        if type(info)~='table' then return 0.3 end
-        for _,field in ipairs({'AttackDelay','AttackTime','Windup','WindupTime','SwingTime','SwingSpeed','Cooldown','CooldownTime','HitDelay','DamageDelay'}) do
-            local v=tonumber(info[field])
-            if v and v>=0 then return math.clamp(v,0,15) end
+        -- The timing fields are not all delays: SwingSpeed is usually a multiplier.
+        -- Missing metadata must not shorten the active reach window for heavy weapons.
+        local name=type(info)=='table' and tostring(info.Name or info.ItemName or info.WeaponName or '') or ''
+        if type(item)=='table' then
+            if name=='' then name=tostring(item.Name or item.ItemName or item.WeaponName or '') end
         end
-        return 0.3
+        local slow=name:lower():find('maul',1,true) or name:lower():find('scythe',1,true)
+            or name:lower():find('battle axe',1,true) or name:lower():find('spear',1,true)
+            or name:lower():find('chainsaw',1,true)
+        local fallback=slow and 2.0 or 0.85
+        if type(info)~='table' then return fallback end
+        local longest=0
+        for _,field in ipairs({'AttackDelay','AttackTime','Windup','WindupTime','SwingTime',
+            'HitDelay','DamageDelay','Cooldown','CooldownTime'}) do
+            local v=tonumber(info[field])
+            if v and v>=0 and v<=8 then longest=math.max(longest,v) end
+        end
+        return math.max(fallback,longest)
     end
     local function chooseTarget()
         local own=LP.Character
@@ -496844,14 +497274,26 @@ local function __modV19MeleeRange()
     end
     local function getContextTarget()
         if not rt.Alive then return nil end
-        local t=rt.LastTarget
-        if not t or not t.Parent or not t:IsDescendantOf(workspace) then return nil end
-        if os.clock()-rt.LastTargetAt>(rt.LastTargetWindow or 0) then return nil end
-        if not liveRoot(t.Parent) then return nil end
+        local now=os.clock()
+        -- A slow melee weapon can wind up long after its initial target was sampled.
+        -- Only refresh targets while a local attack is active; normal shooting is unchanged.
+        if now>rt.ActiveAttackUntil then return nil end
         local own=LP.Character
         local root=own and own:FindFirstChild('HumanoidRootPart')
-        if not root or (t.Position-root.Position).Magnitude>rt.Range then return nil end
-        return t
+        if not root then return nil end
+        local t=rt.LastTarget
+        local valid=t and t.Parent and t:IsDescendantOf(workspace)
+            and liveRoot(t.Parent) and (t.Position-root.Position).Magnitude<=rt.Range
+        if valid and now-rt.LastContextRefresh<0.06 then return t end
+        if now-rt.LastContextRefresh>=0.06 or not valid then
+            rt.LastContextRefresh=now
+            -- chooseTarget rechecks distance, team and visibility in all directions.
+            local fresh=chooseTarget()
+            rt.LastTarget=fresh
+            if fresh then rt.LastTargetAt=now end
+            return fresh
+        end
+        return nil
     end
     local function buildAimCFrame(ownRoot,target)
         local difference=target.Position-ownRoot.Position
@@ -496907,15 +497349,18 @@ local function __modV19MeleeRange()
         local original=module[method]
         local wrapper=function(self,...)
             if rt.Alive and localItem(self) then
+                local now=os.clock()
+                local d=attackDelay(self)
+                rt.LastWeaponDelay=d
+                -- Keep the reach context alive through heavy weapon windup and recovery.
+                -- No extra attack calls or rapid-fire loops are introduced.
+                rt.LastTargetWindow=math.clamp(math.max(rt.ContextWindow,d+rt.SlowWeaponBuffer),1.2,5)
+                rt.ActiveAttackUntil=math.max(rt.ActiveAttackUntil,now+rt.LastTargetWindow)
+                rt.LastContextRefresh=0
+                rt.TargetUntil=0
                 local t=chooseTarget()
-                if t then
-                    local d=attackDelay(self)
-                    rt.LastWeaponDelay=d
-                    rt.LastTarget=t
-                    rt.LastTargetAt=os.clock()
-                    -- Extend beyond slow weapons' windup, without delaying the actual attack.
-                    rt.LastTargetWindow=math.max(rt.ContextWindow,d+rt.SlowWeaponBuffer)
-                end
+                rt.LastTarget=t
+                rt.LastTargetAt=now
             end
             return original(self,...)
         end
@@ -496954,7 +497399,7 @@ local function __modV19MeleeRange()
     function rt.Stop()
         if not rt.Alive then return end
         rt.Alive=false
-        rt.Target=nil;rt.LastTarget=nil
+        rt.Target=nil;rt.LastTarget=nil;rt.ActiveAttackUntil=0
         for _,h in ipairs(rt.Hooks) do
             if h.Module[h.Method]==h.Wrapper then pcall(function() h.Module[h.Method]=h.Original end) end
         end
