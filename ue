@@ -499202,11 +499202,6 @@ do
                 end
             end)
         end
-        if me then
-            pcall(function() me.CharacterAppearanceId=e._SpooferRealUserId or me.UserId end)
-            pcall(function() me.DisplayName=e._SpooferRealDisplayName or me.DisplayName end)
-            pcall(function() me.Name=e._SpooferRealName or me.Name end)
-        end
     end
     local function __modV87StartOriginal(avatarUserId)
     local Players = game:GetService("Players")
@@ -499356,41 +499351,16 @@ do
         .. tostring(spoofUserId)
         .. "&w=420&h=420"
     
+    -- Local-only visual spoof: never modify Player.UserId/Name/CharacterAppearanceId.
+    -- RIVALS game logic relies on these identity fields; interception can disconnect the client.
     local function applyDirectIdentity()
-        pcall(function()
-            friend.UserId = spoofUserId
-        end)
-    
-        pcall(function()
-            friend.CharacterAppearanceId = spoofUserId
-        end)
-    
-        pcall(function()
-            friend.Name = spoofName
-        end)
-    
-        pcall(function()
-            friend.DisplayName = spoofDisplayName
-        end)
-    
         local character = friend.Character
-        if character then
-            pcall(function()
-                character.Name = spoofName
-            end)
-    
-            local humanoid = character:FindFirstChildOfClass("Humanoid")
-            if humanoid then
-                pcall(function()
-                    humanoid.DisplayName = spoofDisplayName
-                end)
-            end
-        end
+        local humanoid = character and character:FindFirstChildOfClass('Humanoid')
+        if humanoid then pcall(function() humanoid.DisplayName=spoofDisplayName end) end
     end
-    
+
     applyDirectIdentity()
-    
-    local sourceIdentity = env._SpooferIdentity
+
     task.spawn(function()
         local loadedName = nil
         local loadedDisplayName = nil
@@ -499432,76 +499402,9 @@ do
         end
     end)
     
-    if hookmetamethod and not env._SpooferIdentityHooksInstalled then
-        env._SpooferIdentityHooksInstalled = true
-    
-        local closure = newcclosure or function(fn)
-            return fn
-        end
-    
-        local oldIndex
-    
-        oldIndex = hookmetamethod(game, "__index", closure(function(self, key)
-            local cfg = getgenv()._SpooferIdentity
-    
-            if cfg and self == cfg.player then
-                if key == "Name" then
-                    return cfg.spoofName
-    
-                elseif key == "DisplayName" then
-                    return cfg.spoofDisplayName
-    
-                elseif key == "UserId" then
-                    return cfg.spoofUserId
-    
-                elseif key == "CharacterAppearanceId" then
-                    return cfg.spoofUserId
-                end
-            end
-    
-            return oldIndex(self, key)
-        end))
-    
-        if getnamecallmethod then
-            local oldNamecall
-    
-            oldNamecall = hookmetamethod(game, "__namecall", closure(function(self, ...)
-                local cfg = getgenv()._SpooferIdentity
-                local method = getnamecallmethod()
-                local args = {...}
-    
-                if cfg and self == Players then
-                    if method == "GetUserThumbnailAsync"
-                        and tonumber(args[1]) == tonumber(cfg.realUserId) then
-    
-                        args[1] = cfg.spoofUserId
-                        return oldNamecall(self, table.unpack(args))
-    
-                    elseif method == "GetNameFromUserIdAsync"
-                        and tonumber(args[1]) == tonumber(cfg.realUserId) then
-    
-                        args[1] = cfg.spoofUserId
-                        return oldNamecall(self, table.unpack(args))
-    
-                    elseif method == "GetCharacterAppearanceAsync"
-                        and tonumber(args[1]) == tonumber(cfg.realUserId) then
-    
-                        args[1] = cfg.spoofUserId
-                        return oldNamecall(self, table.unpack(args))
-    
-                    elseif method == "GetHumanoidDescriptionFromUserId"
-                        and tonumber(args[1]) == tonumber(cfg.realUserId) then
-    
-                        args[1] = cfg.spoofUserId
-                        return oldNamecall(self, table.unpack(args))
-                    end
-                end
-    
-                return oldNamecall(self, ...)
-            end))
-        end
-    end
-    
+    -- No global __index or __namecall hooks: client cosmetics must not spoof
+    -- game logic or override the real user id in normal game code.
+
     local function patchCharacterNametag(character)
         if not character then
             return
@@ -499515,9 +499418,6 @@ do
             end)
         end
     
-        pcall(function()
-            character.Name = spoofName
-        end)
     end
     
     local cachedHumanoidDescription =
@@ -500471,24 +500371,14 @@ do
         end)
     end
     
-    pcall(function()
-        addGuiRoot(CoreGui)
-    end)
-    
-    pcall(function()
-        if gethui then
-            local hui = gethui()
-            if hui and hui ~= CoreGui then
-                addGuiRoot(hui)
-            end
-        end
-    end)
-    
+    -- Limit scanning to the game's PlayerGui. CoreGui/gethui includes executor and
+    -- Roblox-owned UI and may trigger an expensive re-entrant tree scan.
+
     -- v87: re-check the local PlayerGui after match/lobby UI reuse; watch new rows through DescendantAdded.
     local thisIdentity = env._SpooferIdentity
     task.spawn(function()
         while env._SpooferIdentity == thisIdentity do
-            task.wait(3.5)
+            task.wait(9)
             if env._SpooferIdentity ~= thisIdentity then break end
             local pg=LocalPlayer:FindFirstChildOfClass('PlayerGui')
             if pg then pcall(scanRootOnce,pg) end
@@ -500498,7 +500388,7 @@ do
     local function startAvatar()
         if a.Stopped or not a.Wanted or not a.UserId then return end
         a.Run+=1
-        restoreAvatar()
+        if a.Enabled then restoreAvatar() end
         a.Enabled=true
         -- The source script expects its state to be available via getgenv().
         local ok,err=pcall(__modV87StartOriginal,a.UserId)
@@ -500581,6 +500471,7 @@ do
         local function isWindowCandidate(obj)
             if not obj:IsA('GuiObject') or obj==glow or not obj:IsA('Frame') then return false end
             if not obj:IsDescendantOf(screen) then return false end
+            if obj.Name=='SisterPrivateKeybindOuterGlow' or obj.Name=='SisterPrivateOuterGlow' then return false end
             if not obj.Visible then return false end
             local sz=obj.AbsoluteSize
             if sz.X<240 or sz.Y<180 or sz.X>1600 or sz.Y>1200 then return false end
@@ -500616,8 +500507,17 @@ do
             glow.Visible=visible
             if not visible then return end
             local margin=32
-            glow.Position=UDim2.fromOffset(pos.X-margin,pos.Y-margin)
-            glow.Size=UDim2.fromOffset(size.X+margin*2,size.Y+margin*2)
+            -- Match parent coordinate space, anchor and UDim2 scales exactly.
+            -- AbsolutePosition includes GUI inset; using it for ScreenGui children shifts the glow.
+            if mainFrame.Parent and glow.Parent~=mainFrame.Parent then glow.Parent=mainFrame.Parent end
+            glow.AnchorPoint=mainFrame.AnchorPoint
+            glow.Position=UDim2.new(mainFrame.Position.X.Scale,
+                mainFrame.Position.X.Offset + margin*(2*mainFrame.AnchorPoint.X-1),
+                mainFrame.Position.Y.Scale,
+                mainFrame.Position.Y.Offset + margin*(2*mainFrame.AnchorPoint.Y-1))
+            glow.Size=UDim2.new(mainFrame.Size.X.Scale,mainFrame.Size.X.Offset+margin*2,
+                mainFrame.Size.Y.Scale,mainFrame.Size.Y.Offset+margin*2)
+            glow.ZIndex=math.max(0,mainFrame.ZIndex-1)
             local color=library.AccentColor
             if typeof(color)=='Color3' then glow.ImageColor3=color end
         end
@@ -500713,8 +500613,15 @@ do
             halo.Visible=visible
             if not visible then return end
             local margin=24
-            halo.Position=UDim2.fromOffset(pos.X-margin,pos.Y-margin)
-            halo.Size=UDim2.fromOffset(size.X+margin*2,size.Y+margin*2)
+            if popup.Parent and halo.Parent~=popup.Parent then halo.Parent=popup.Parent end
+            halo.AnchorPoint=popup.AnchorPoint
+            halo.Position=UDim2.new(popup.Position.X.Scale,
+                popup.Position.X.Offset + margin*(2*popup.AnchorPoint.X-1),
+                popup.Position.Y.Scale,
+                popup.Position.Y.Offset + margin*(2*popup.AnchorPoint.Y-1))
+            halo.Size=UDim2.new(popup.Size.X.Scale,popup.Size.X.Offset+margin*2,
+                popup.Size.Y.Scale,popup.Size.Y.Offset+margin*2)
+            halo.ZIndex=math.max(0,popup.ZIndex-1)
             local accent=library.AccentColor
             if typeof(accent)=='Color3' then halo.ImageColor3=accent end
         end
