@@ -1656,13 +1656,19 @@ function Native.library(captures)
 
         local newFn, newFn2, newFn3 = UDim2.new, ColorSequence.new, ColorSequenceKeypoint.new
 
-        function uiLibrary:Notify(text5, duration)
+        function uiLibrary:Notify(text5, duration, forceUiTheme)
             local textWidth3, textHeight3 = uiLibrary:GetTextBounds(text5, uiLibrary.Font, 14)
 
             textHeight3 = textHeight3 + 7
 
             local transparency = notificationStyle.Transparency
-            local value261, value262, value263, value264 = value223()
+            local value261, value262, value263, value264
+            if forceUiTheme then
+                value261, value262, value263, value264 =
+                    uiLibrary.MainColor, uiLibrary.AccentColor, uiLibrary.OutlineColor, uiLibrary.FontColor
+            else
+                value261, value262, value263, value264 = value223()
+            end
             local value265 = value225:Clone()
 
             value265.BackgroundColor3 = value261
@@ -2013,8 +2019,8 @@ function Native.configuration(captures)
                     -- v68: finish light config entries faster, without a long
                     -- uninterrupted burst on slower mobile clients. The time budget
                     -- is absolute, so costly SetValue callbacks yield promptly.
-                    while state.cursor <= #items and applied < 28 and checked < 200
-                        and os.clock()-started < 0.0030 do
+                    while state.cursor <= #items and applied < 42 and checked < 320
+                        and os.clock()-started < 0.0042 do
                         if epoch ~= state.generation then break end
                         local item = items[state.cursor]
                         state.cursor += 1
@@ -2048,14 +2054,23 @@ function Native.configuration(captures)
                         end
                         state.items=pending
                         state.cursor=1
-                        -- New UI controls can register in the next frame. Avoid an
-                        -- artificial 80-ms wait on every retry pass.
-                        if #pending>0 then runService.Heartbeat:Wait() end
+                        -- UI controls that aren't yet registered must not be scanned
+                        -- on every Heartbeat (a major source of local character jitter).
+                        if #pending>0 then
+                            task.wait(0.12)
+                        end
+                    elseif #state.items>0 then
+                        runService.Heartbeat:Wait()
                     end
                     if #state.items==0 then break end
-                    runService.Heartbeat:Wait()
                 end
+                local completed = not control.stopped and #state.items == 0
+                local completedCallback = completed and state.onComplete or nil
+                state.onComplete = nil
                 state.running=false
+                if type(completedCallback)=='function' then
+                    task.defer(completedCallback)
+                end
                 if not control.stopped and #state.items>0 then
                     state.running=true
                     task.defer(configWorker)
@@ -2110,6 +2125,7 @@ function Native.configuration(captures)
                     return a.priority<b.priority
                 end)
                 configLoadState.generation += 1
+                configLoadState.onComplete = nil
                 configLoadState.items = ready
                 configLoadState.cursor = 1
                 if not configLoadState.running and #ready > 0 then
@@ -2257,8 +2273,18 @@ function Native.configuration(captures)
                     return
                 end
                 autoloadQueuedName=name
-                if not SILENT and self.Library and type(self.Library.Notify)=='function' then
-                    self.Library:Notify(string.format('Auto load config queued %q',name))
+                if not SILENT then
+                    local loadedName=name
+                    configLoadState.onComplete=function()
+                        if control.stopped or not self.Library or type(self.Library.Notify)~='function' then return end
+                        -- The UI's theme may finalize late in startup. Do not show
+                        -- an early notification in default colors.
+                        task.defer(function()
+                            task.wait(0.15)
+                            if control.stopped or not self.Library then return end
+                            self.Library:Notify(string.format('Auto load config applied %q',loadedName),3,true)
+                        end)
+                    end
                 end
             end
         end
@@ -4349,6 +4375,17 @@ function Native.tabBox(captures)
                 local originalDropdown = panel.AddDropdown
                 if type(originalDropdown) == 'function' then
                     panel.AddDropdown = function(self, id, options)
+                        -- v79: extend the native Rage settings multi-select in place.
+                        if id == 'ragebot_settings' and type(options)=='table' then
+                            local values=options.Values
+                            if type(values)=='table' then
+                                local found=false
+                                for _,v in pairs(values) do
+                                    if tostring(v):lower()=='runner' then found=true;break end
+                                end
+                                if not found then table.insert(values,'Runner') end
+                            end
+                        end
                         local created = originalDropdown(self, id, options)
                         if id == 'ragebot_settings' and not self.__godModeAdded then
                             self.__godModeAdded = true
@@ -4366,12 +4403,18 @@ function Native.tabBox(captures)
                                 godToggle:AddKeyPicker('yurei_god_mode_keybind', {
                                     Default = 'None',
                                     SyncToggleState = false,
-                                    Mode = 'Toggle',
+                                    Mode = 'Toggle', Modes = {'Toggle','Hold','Trigger'},
                                     Text = 'God Mode keybind',
                                     Callback = function()
-                                        local toggles = rawget(getgenv(), 'Toggles')
-                                        local toggle = type(toggles) == 'table' and toggles.yurei_god_mode
-                                        if toggle and type(toggle.SetValue) == 'function' then
+                                        local e=(getgenv and getgenv()) or _G
+                                        local keys=rawget(e,'Options')
+                                        local picker=type(keys)=='table' and keys.yurei_god_mode_keybind
+                                        -- Trigger/Hold are driven by the mode controller, not by
+                                        -- flipping an armed toggle on key presses.
+                                        if picker and picker.Mode~='Toggle' then return end
+                                        local toggles=rawget(e,'Toggles')
+                                        local toggle=type(toggles)=='table' and toggles.yurei_god_mode
+                                        if toggle and type(toggle.SetValue)=='function' then
                                             toggle:SetValue(not toggle.Value)
                                         end
                                     end,
@@ -4386,12 +4429,16 @@ function Native.tabBox(captures)
                             })
                             if baitToggle and type(baitToggle.AddKeyPicker) == 'function' then
                                 baitToggle:AddKeyPicker('yurei_baiting_keybind', {
-                                    Default = 'None', Mode = 'Toggle', SyncToggleState = false,
+                                    Default = 'None', Mode = 'Toggle', Modes = {'Toggle','Hold','Trigger'}, SyncToggleState = false,
                                     Text = 'Baiting keybind',
                                     Callback = function()
-                                        local all = rawget(getgenv(), 'Toggles')
-                                        local toggle = type(all) == 'table' and all.yurei_baiting
-                                        if toggle and type(toggle.SetValue) == 'function' then
+                                        local e=(getgenv and getgenv()) or _G
+                                        local keys=rawget(e,'Options')
+                                        local picker=type(keys)=='table' and keys.yurei_baiting_keybind
+                                        if picker and picker.Mode~='Toggle' then return end
+                                        local all=rawget(e,'Toggles')
+                                        local toggle=type(all)=='table' and all.yurei_baiting
+                                        if toggle and type(toggle.SetValue)=='function' then
                                             toggle:SetValue(not toggle.Value)
                                         end
                                     end,
@@ -4486,6 +4533,60 @@ function Native.tabBox(captures)
                 end)
             end
 
+
+            -- v78: Counter Selection in the same box, to the right of Rage / Priority.
+            if type(value015)=='string' and value015:lower()=='priority'
+                and not tabContainer.__modV78CounterCreated then
+                tabContainer.__modV78CounterCreated=true
+                local counter=tabContainer:AddTab('counter',false)
+                -- The native tab header assumes two 50%-wide tabs; resize all three.
+                for _,header in ipairs(capture02:GetChildren()) do
+                    if header:IsA('Frame') then
+                        header.Size=UDim2.new(1/3,0,1,0)
+                    end
+                end
+                local function invoke(name,...)
+                    local fn=rawget((getgenv and getgenv()) or _G,name)
+                    if type(fn)=='function' then pcall(fn,...) end
+                end
+                counter:AddDropdown('mod_v78_counter_mode',{
+                    Text='Counter Type',Values={'UE Counter','ue counter v67','Kicia Counter','Solix Counter'},
+                    Default='UE Counter',AllowNull=false,
+                    Callback=function(v)
+                        invoke('__MOD_COUNTER_V78_MODE',type(v)=='table' and v[1] or v)
+                    end,
+                })
+                local enabled=counter:AddToggle('mod_v78_counter_enabled',{
+                    Text='Counter',Default=false,
+                    Callback=function(v) invoke('__MOD_COUNTER_V78_SET',v) end,
+                })
+                if enabled and type(enabled.AddKeyPicker)=='function' then
+                    enabled:AddKeyPicker('mod_v78_counter_keybind',{
+                        Default='None',Mode='Toggle',SyncToggleState=true,Text='Counter keybind',
+                    })
+                end
+                local function slider(id,title,field,default,minimum,maximum,rounding)
+                    counter:AddSlider(id,{Text=title,Default=default,Min=minimum,Max=maximum,
+                        Rounding=rounding or 0,Callback=function(v) invoke('__MOD_COUNTER_V78_PARAM',field,v) end})
+                end
+                slider('mod_v78_ctr_v67_cooldown','V67 TP Cooldown','V67Cooldown',.2,0,1,2)
+                slider('mod_v78_ctr_v67_distance','V67 Y Distance','V67Distance',500,100,1000,0)
+                slider('mod_v78_ctr_cycle','Cycle (ms)','CycleMs',50,5,400,0)
+                slider('mod_v78_ctr_fly_window','Fly Window (ms)','FlyMs',25,1,200,0)
+                slider('mod_v78_ctr_boost','Fly Boost','Boost',100000,0,200000,0)
+                slider('mod_v78_ctr_boost_interval','Boost Interval (ms)','BoostMs',600,50,3000,0)
+                slider('mod_v78_ctr_fly_speed','Fly Speed','FlySpeed',15000,100,30000,0)
+                slider('mod_v78_ctr_zig','Zigzag Amount','ZigAmp',400,0,1500,0)
+                slider('mod_v78_ctr_frequency','Zigzag Frequency','ZigFreq',8,0,40,1)
+                slider('mod_v78_ctr_depth','Underground Depth','Depth',6,1,15,1)
+                slider('mod_v78_ctr_radius','Solix Radius','Radius',30,5,150,0)
+                slider('mod_v78_ctr_void_speed','UE Void Speed','VoidSpeed',3000,100,12000,0)
+                slider('mod_v78_ctr_stay','UE Target Stay (s)','Stay',.35,.01,2,2)
+                slider('mod_v78_ctr_gap','UE Target Gap (s)','Gap',.5,.01,3,2)
+                slider('mod_v78_ctr_lead','UE Target Lead','Lead',6,0,30,1)
+                slider('mod_v78_ctr_arm','UE Arm Delay (s)','LegitDelay',3,0,10,1)
+                slider('mod_v78_ctr_range','UE Target Range','TargetRange',5000,100,50000,0)
+            end
             return panel
         end
 
@@ -494980,13 +495081,19 @@ local function __modModeController()
     local env=(getgenv and getgenv()) or _G
     local RunService=game:GetService('RunService')
     local Players=game:GetService('Players')
+    local UIS=game:GetService('UserInputService')
     local me=Players.LocalPlayer
     local ids={rage='ragebot_enabled',god='yurei_god_mode',bait='yurei_baiting'}
+    local keyIds={god='yurei_god_mode_keybind',bait='yurei_baiting_keybind'}
     local active=nil
     local switching=false
     local linked={}
     local rng=Random.new()
-    -- Existing Rage VM is retained. The latest mode switched ON wins.
+    local wantedRage=false -- remembers a user-selected Rage through temporary modes
+    local runnerGod=false
+    local temporaryOwner=nil
+    local triggerUntil={god=0,bait=0}
+    local alive=true
     local function toggle(name)
         local all=rawget(env,'Toggles')
         return type(all)=='table' and rawget(all,ids[name]) or nil
@@ -494995,11 +495102,25 @@ local function __modModeController()
         local t=toggle(name)
         return t and t.Value==true or false
     end
-    local function setMode(name)
+    local function keypicker(name)
+        local all=rawget(env,'Options')
+        return type(all)=='table' and all[keyIds[name]] or nil
+    end
+    local function armed(name)
+        local k=keypicker(name)
+        if not k then return true end
+        if k.Mode=='Trigger' then return os.clock()<triggerUntil[name] end
+        if k.Mode=='Hold' then
+            local ok,state=pcall(function() return k:GetState() end)
+            return ok and state==true
+        end
+        return true
+    end
+    local function choose(name, internal)
         if switching then return end
         switching=true
         local old=active
-        -- Release the previous God Mode controller before enabling another mode.
+        -- Only the current controller may move the character.
         if old=='god' and name~='god' then
             local f=rawget(env,'__YUREI_GOD_SET')
             if type(f)=='function' then pcall(f,false) end
@@ -495008,11 +495129,15 @@ local function __modModeController()
             if other~=name then
                 local t=toggle(other)
                 if t and t.Value==true and type(t.SetValue)=='function' then
-                    pcall(t.SetValue,t,false)
+                    local keepArmed=(other=='god' or other=='bait') and
+                        (function()
+                            local k=keypicker(other)
+                            return k and (k.Mode=='Trigger' or k.Mode=='Hold') and not armed(other)
+                        end)()
+                    if not keepArmed then pcall(t.SetValue,t,false) end
                 end
             end
         end
-        -- Do not carry an old Bait destination into native Rage/Void or God Mode.
         env.__MOD_VOID_BAIT=nil
         active=name
         env.__MOD_ACTIVE_MODE=name
@@ -495026,12 +495151,41 @@ local function __modModeController()
         end
         switching=false
     end
+    local function resumeRage()
+        if not wantedRage or runnerGod or active=='bait' or active=='god' then return end
+        local t=toggle('rage')
+        if t and not t.Value and type(t.SetValue)=='function' then
+            pcall(t.SetValue,t,true)
+        end
+        if isOn('rage') then choose('rage',true) end
+    end
     local function changed(name,value)
         if switching then return end
+        if name=='rage' then
+            if value==true then
+                wantedRage=true;runnerGod=false;temporaryOwner=nil
+                choose('rage')
+            else
+                -- An external OFF is a user cancellation, unless our temporary
+                -- switch is doing it inside choose() (which suppresses callbacks).
+                wantedRage=false;runnerGod=false
+                if active=='rage' then choose(nil) end
+            end
+            return
+        end
         if value==true then
-            setMode(name)
+            if not armed(name) then
+                -- Trigger/Hold toggles arm their key; they do not execute here.
+                return
+            end
+            if wantedRage then temporaryOwner=name end
+            if name=='god' or name=='bait' then runnerGod=false end
+            choose(name)
         elseif active==name then
-            setMode(nil)
+            choose(nil)
+            if temporaryOwner==name then temporaryOwner=nil;resumeRage() end
+        elseif temporaryOwner==name then
+            temporaryOwner=nil;resumeRage()
         end
     end
     for _,name in ipairs({'rage','god','bait'}) do
@@ -495040,11 +495194,126 @@ local function __modModeController()
             t:OnChanged(function(value) changed(name,value) end)
         end
     end
-    -- On startup the VM/config may have populated multiple toggles already.
-    if isOn('god') then setMode('god')
-    elseif isOn('rage') then setMode('rage')
-    elseif isOn('bait') then setMode('bait')
+    -- No artificial activation of Trigger/Hold at startup or config restoration.
+    if isOn('rage') then wantedRage=true;choose('rage')
+    elseif isOn('god') and armed('god') then choose('god')
+    elseif isOn('bait') and armed('bait') then choose('bait')
     else env.__MOD_ACTIVE_MODE=nil end
+    local function runnerSelected()
+        local opts=rawget(env,'Options')
+        local setting=type(opts)=='table' and opts.ragebot_settings
+        local value=setting and setting.Value
+        if type(value)=='table' then
+            if value.Runner==true or value.runner==true then return true end
+            for _,v in pairs(value) do
+                if type(v)=='string' and v:lower()=='runner' then return true end
+            end
+        end
+        return type(value)=='string' and value:lower()=='runner'
+    end
+    local function opponentHealth()
+        local char=me and me.Character
+        local hum=char and char:FindFirstChildOfClass('Humanoid')
+        local root=char and char:FindFirstChild('HumanoidRootPart')
+        if not hum or hum.Health<=0 or not root then return nil,nil end
+        local target=nil
+        local priority=rawget(env,'__MOD_MANUAL_RAGE_TARGET')
+        if type(priority)=='string' then target=Players:FindFirstChild(priority) end
+        local function eligible(p)
+            if not p or p==me then return nil end
+            if me.Team~=nil and p.Team==me.Team then return nil end
+            local c=p.Character
+            local h=c and c:FindFirstChildOfClass('Humanoid')
+            local r=c and c:FindFirstChild('HumanoidRootPart')
+            if not h or not r or h.Health<=0 then return nil end
+            return h,r
+        end
+        local other=eligible(target)
+        if not other then
+            local best=math.huge
+            for _,p in ipairs(Players:GetPlayers()) do
+                local h,r=eligible(p)
+                if h then
+                    local dist=(r.Position-root.Position).Magnitude
+                    if dist<best then best=dist;other=h end
+                end
+            end
+        end
+        return hum.Health, other and other.Health or nil
+    end
+    -- The keypicker's native Trigger mode has no key dispatch, so provide a
+    -- bounded press pulse; Hold uses its native GetState().
+    linked.TriggerInput=UIS.InputBegan:Connect(function(input,processed)
+        if processed then return end
+        for _,name in ipairs({'god','bait'}) do
+            local k=keypicker(name)
+            if k and k.Mode=='Trigger' and isOn(name) and k.Value~='None' then
+                local match=(input.UserInputType==Enum.UserInputType.Keyboard and input.KeyCode.Name==k.Value)
+                    or (k.Value=='MB1' and input.UserInputType==Enum.UserInputType.MouseButton1)
+                    or (k.Value=='MB2' and input.UserInputType==Enum.UserInputType.MouseButton2)
+                if match then triggerUntil[name]=os.clock()+0.18 end
+            end
+        end
+    end)
+    local accumulated=0
+    local nextRunnerCheck=0
+    linked.ModeHeartbeat=RunService.Heartbeat:Connect(function(dt)
+        if not alive then return end
+        accumulated+=dt
+        if accumulated<0.065 then return end
+        accumulated=0
+        for _,name in ipairs({'god','bait'}) do
+            local k=keypicker(name)
+            if k and (k.Mode=='Hold' or k.Mode=='Trigger') and isOn(name) then
+                local desired=armed(name)
+                if desired and active~=name then
+                    if wantedRage then temporaryOwner=name end
+                    if name=='bait' then runnerGod=false end
+                    choose(name,true)
+                elseif not desired and active==name and not (name=='god' and runnerGod) then
+                    choose(nil,true)
+                    if temporaryOwner==name then temporaryOwner=nil;resumeRage() end
+                end
+            end
+        end
+        if runnerGod and not runnerSelected() then
+            runnerGod=false;temporaryOwner=nil
+            local god=toggle('god')
+            if god and god.Value and type(god.SetValue)=='function' then
+                switching=true;pcall(god.SetValue,god,false);switching=false
+            end
+            choose(nil,true)
+            resumeRage()
+        end
+        local now=os.clock()
+        if now>=nextRunnerCheck and wantedRage and runnerSelected()
+            and active~='bait' and temporaryOwner~='bait' then
+            nextRunnerCheck=now+0.18
+            local own,enemy=opponentHealth()
+            if own and enemy then
+                if own>enemy and not runnerGod and (active=='rage' or isOn('rage')) then
+                    runnerGod=true;temporaryOwner='runner'
+                    local god=toggle('god')
+                    if god and type(god.SetValue)=='function' then
+                        -- Runner is an internal mode: it bypasses an armed Trigger
+                        -- key, but never enables user-selected Trigger mode itself.
+                        choose('god',true)
+                        if god.Value~=true then
+                            switching=true;pcall(god.SetValue,god,true);switching=false
+                        end
+                    end
+                elseif own<enemy and runnerGod then
+                    runnerGod=false;temporaryOwner=nil
+                    local god=toggle('god')
+                    if god and god.Value==true and type(god.SetValue)=='function' then
+                        switching=true;pcall(god.SetValue,god,false);switching=false
+                    end
+                    choose(nil,true)
+                    resumeRage()
+                end
+            end
+        end
+    end)
     -- Compatibility variables used by the remaining Bait implementation.
     local ragePicker=nil
     local oldRageGetState=nil
@@ -495285,6 +495554,10 @@ local function __modModeController()
     local library=rawget(env,'Library')
     if type(library)=='table' and typeof(library.ScreenGui)=='Instance' then
         library.ScreenGui.Destroying:Connect(function()
+            alive=false
+            for _,c in pairs(linked) do
+                if typeof(c)=='RBXScriptConnection' then pcall(function() c:Disconnect() end) end
+            end
             clearBait()
             for _,c in ipairs(connections) do c:Disconnect() end
             pcall(function() RunService:UnbindFromRenderStep(renderName) end)
@@ -496420,9 +496693,9 @@ local function __modAntiCounterFollow()
                 if rootSignal then rootSignal:Disconnect();rootSignal=nil end
                 trackedRoot=enemyRoot
                 releaseReference()
-                rootSignal=enemyRoot:GetPropertyChangedSignal('CFrame'):Connect(function()
-                    if active then step(false) end
-                end)
+                -- Position is sampled on PreSimulation; avoid recursive updates
+                -- for each opponent replication event (causes frame spikes).
+                rootSignal=nil
             end
             local cf=enemyRoot.CFrame
             -- TP Follow mode: exact target position and rotation (no side offsets).
@@ -496461,14 +496734,16 @@ local function __modAntiCounterFollow()
         end)
         local early=RunService.PreSimulation or RunService.Stepped
         connections[#connections+1]=early:Connect(function() step(false) end)
-        if RunService.PostSimulation then
-            connections[#connections+1]=RunService.PostSimulation:Connect(function() step(false) end)
-        end
-        connections[#connections+1]=RunService.Heartbeat:Connect(function() step(true) end)
-        local ok=pcall(function()
-            RunService:BindToRenderStep(renderName,Enum.RenderPriority.Camera.Value-1,function() step(false) end)
+        -- Sync hidden replication reference 20 times/second, rather than
+        -- on every render/physics stage. PreSimulation owns position writes.
+        local serverAccumulator=0
+        connections[#connections+1]=RunService.Heartbeat:Connect(function(dt)
+            serverAccumulator+=dt
+            if serverAccumulator>=0.05 then
+                serverAccumulator=0
+                if active then step(true) end
+            end
         end)
-        if not ok then connections[#connections+1]=RunService.RenderStepped:Connect(function() step(false) end) end
         step(false)
     end
     env.__MOD_ANTI_COUNTER_SET=set
@@ -496495,6 +496770,243 @@ local function __modAntiCounterFollow()
 end
 
 __modV62BootPhase('runApplication: begin')
+
+-- v78: Counter modes adapted from Anal_Kill_Triggerbot_Body_Fixed(2).
+-- A separate single movement owner: Rage, God Mode and Bait always take precedence.
+do
+    local env=(getgenv and getgenv()) or _G
+    local run=game:GetService('RunService')
+    local players=game:GetService('Players')
+    local localPlayer=players.LocalPlayer
+    local rng=Random.new()
+    local ctr={Enabled=false,Mode='UE Counter',Generation=0,Active=false,
+        Started=0,LastSwitch=0,OnTarget=false,Target=nil,VoidAt=nil,LastScatter=0,UEState=2,UEStateAt=0,
+        CycleMs=50,FlyMs=25,Boost=100000,BoostMs=600,FlySpeed=15000,ZigAmp=400,ZigFreq=8,
+        Depth=6,Radius=30,VoidSpeed=3000,Stay=.35,Gap=.5,Lead=6,LegitDelay=3,TargetRange=5000,
+        V67Cooldown=.2,V67Distance=500,LastV67=0,FlyPosition=nil,NextBoost=0,StopPosition=nil,StopIndex=-1,
+        Root=nil,Character=nil,Humanoid=nil,Home=nil,SavedPlatform=nil,SavedSpeed=nil,SavedRotate=nil,
+        Stops={},LastStop=nil,Connection=nil,Respawn=nil,LastError=0}
+    local function modesBusy()
+        local t=rawget(env,'Toggles') or {}
+        for _,id in ipairs({'ragebot_enabled','yurei_god_mode','yurei_baiting','mod_rage_god_bait'}) do
+            local x=t[id]
+            if x and x.Value==true then return true end
+        end
+        return false
+    end
+    local function rootAndHumanoid()
+        local char=localPlayer and localPlayer.Character
+        local hum=char and char:FindFirstChildOfClass('Humanoid')
+        local root=char and char:FindFirstChild('HumanoidRootPart')
+        if not hum or hum.Health<=0 or not root or not root.Parent then return nil end
+        return root,hum,char
+    end
+    local function restore()
+        local hum=ctr.Humanoid
+        if hum and hum.Parent then
+            pcall(function()
+                if ctr.SavedPlatform~=nil then hum.PlatformStand=ctr.SavedPlatform end
+                if ctr.SavedSpeed~=nil then hum.WalkSpeed=ctr.SavedSpeed end
+                if ctr.SavedRotate~=nil then hum.AutoRotate=ctr.SavedRotate end
+            end)
+        end
+        ctr.SavedPlatform=nil;ctr.SavedSpeed=nil;ctr.SavedRotate=nil
+    end
+    local function reset(reposition)
+        if reposition and ctr.Root and ctr.Root.Parent and ctr.Home and not modesBusy() then
+            pcall(function()
+                ctr.Root.CFrame=CFrame.new(ctr.Home)
+                ctr.Root.AssemblyLinearVelocity=Vector3.zero
+                ctr.Root.AssemblyAngularVelocity=Vector3.zero
+            end)
+        end
+        restore()
+        ctr.Active=false;ctr.Root=nil;ctr.Character=nil;ctr.Humanoid=nil
+        ctr.Home=nil;ctr.Target=nil;ctr.VoidAt=nil;ctr.FlyPosition=nil;ctr.Stops={}
+        ctr.OnTarget=false;ctr.StopPosition=nil;ctr.StopIndex=-1
+    end
+    local function enemy(p)
+        if not p or p==localPlayer then return nil end
+        local char=p.Character
+        local hum=char and char:FindFirstChildOfClass('Humanoid')
+        local root=char and char:FindFirstChild('HumanoidRootPart')
+        if not root or not hum or hum.Health<=0 then return nil end
+        local a=localPlayer:GetAttribute('TeamID');local b=p:GetAttribute('TeamID')
+        if a~=nil and b~=nil and a==b then return nil end
+        if a==nil and b==nil and localPlayer.Team and p.Team==localPlayer.Team then return nil end
+        local mine=localPlayer.Character
+        local e0=mine and mine:GetAttribute('EnvironmentID')
+        local e1=char:GetAttribute('EnvironmentID')
+        if e0~=nil and e1~=nil and e0~=e1 then return nil end
+        return root
+    end
+    local function findTarget()
+        local best,bestRoot,dist=nil,nil,math.huge
+        for _,p in ipairs(players:GetPlayers()) do
+            local er=enemy(p)
+            if er and ctr.Home then
+                local d=(er.Position-ctr.Home).Magnitude
+                if d<dist and d<=ctr.TargetRange then best,bestRoot,dist=p,er,d end
+            end
+        end
+        return best,bestRoot
+    end
+    local function hold(root,pos,tilt)
+        if not root or not root.Parent or typeof(pos)~='Vector3' then return end
+        root.CFrame=CFrame.new(pos)*CFrame.Angles(tilt or 0,0,0)
+        root.AssemblyLinearVelocity=Vector3.zero
+        root.AssemblyAngularVelocity=Vector3.zero
+    end
+    local function buildStops(root)
+        ctr.Stops={};ctr.LastStop=nil
+        local params=RaycastParams.new()
+        params.FilterType=Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances={localPlayer.Character,workspace.CurrentCamera}
+        params.RespectCanCollide=true
+        local home=ctr.Home or root.Position
+        for _=1,60 do
+            if #ctr.Stops>=16 then break end
+            local angle=rng:NextNumber(0,math.pi*2)
+            local dist=rng:NextNumber(4,math.max(ctr.Radius,5))
+            local origin=home+Vector3.new(math.cos(angle)*dist,8,math.sin(angle)*dist)
+            local hit=workspace:Raycast(origin,Vector3.new(0,-30,0),params)
+            if hit and hit.Normal.Y>.7 and hit.Instance then
+                local name=hit.Instance.Name:lower()
+                if not name:find('death',1,true) and not name:find('kill',1,true) and not name:find('lava',1,true) then
+                    ctr.Stops[#ctr.Stops+1]=hit.Position-Vector3.new(0,ctr.Depth,0)
+                end
+            end
+        end
+    end
+    local function initialize(root,hum,char,now)
+        reset(false)
+        ctr.Active=true;ctr.Root=root;ctr.Character=char;ctr.Humanoid=hum
+        ctr.Home=root.Position;ctr.Started=now;ctr.UEState=2;ctr.UEStateAt=now
+        ctr.FlyPosition=root.Position;ctr.NextBoost=now
+        ctr.LastScatter=now;ctr.LastSwitch=now;ctr.OnTarget=false
+        ctr.SavedPlatform=hum.PlatformStand;ctr.SavedSpeed=hum.WalkSpeed;ctr.SavedRotate=hum.AutoRotate
+        if ctr.Mode=='Solix Counter' then buildStops(root) end
+    end
+    local function kiciaOrSolix(root,dt,now)
+        local cycle=math.max(ctr.CycleMs,5)/1000
+        local flying=(math.max(0,now-ctr.Started)%cycle)<math.min(ctr.FlyMs/1000,cycle*.95)
+        if now>=ctr.NextBoost then
+            if flying then ctr.FlyPosition+=Vector3.new(0,ctr.Boost,0) end
+            ctr.NextBoost=now+math.max(1,ctr.BoostMs)/1000
+        end
+        if flying then
+            local t=now-ctr.Started
+            ctr.FlyPosition+=Vector3.new(math.cos(t*ctr.ZigFreq)*ctr.ZigAmp*dt,ctr.FlySpeed*dt,0)
+            hold(root,ctr.FlyPosition,-math.pi/2)
+        else
+            local idx=math.floor((now-ctr.Started)/cycle)
+            if ctr.StopIndex~=idx or not ctr.StopPosition then
+                ctr.StopIndex=idx
+                if ctr.Mode=='Solix Counter' and #ctr.Stops>0 then
+                    local n=rng:NextInteger(1,#ctr.Stops)
+                    if n==ctr.LastStop and #ctr.Stops>1 then n=n%#ctr.Stops+1 end
+                    ctr.LastStop=n;ctr.StopPosition=ctr.Stops[n]
+                else
+                    ctr.StopPosition=ctr.Home-Vector3.new(0,ctr.Depth,0)
+                end
+            end
+            hold(root,ctr.StopPosition,math.pi/2)
+        end
+    end
+    local function ue(root,hum,now)
+        hum.PlatformStand=true;hum.WalkSpeed=0;hum.AutoRotate=false
+        local target,er=findTarget()
+        if target and now-ctr.Started>=ctr.LegitDelay then
+            if ctr.Target~=target then ctr.Target=target;ctr.OnTarget=false;ctr.LastSwitch=now-ctr.Gap end
+            if not ctr.OnTarget then
+                if now-ctr.LastSwitch>=ctr.Gap then ctr.OnTarget=true;ctr.LastSwitch=now end
+            elseif now-ctr.LastSwitch>=ctr.Stay then
+                ctr.OnTarget=false;ctr.LastSwitch=now;ctr.VoidAt=nil
+            end
+            if ctr.OnTarget and er.Parent then
+                local pos=er.Position
+                local vel=er.AssemblyLinearVelocity
+                if vel.Magnitude>.5 and vel.Magnitude<10000 then pos+=vel.Unit*ctr.Lead end
+                if pos.Y>workspace.FallenPartsDestroyHeight+8 then
+                    root.CFrame=CFrame.new(pos+Vector3.new(0,0,1),pos+er.CFrame.LookVector)*CFrame.Angles(-math.pi/2,0,0)
+                    root.AssemblyLinearVelocity=Vector3.zero
+                    return
+                end
+            end
+            if not ctr.VoidAt then
+                ctr.VoidAt=ctr.Home+Vector3.new(rng:NextNumber(-2500,2500),rng:NextNumber(500,1200),rng:NextNumber(-2500,2500))
+            end
+            hold(root,ctr.VoidAt,-math.pi/2)
+            return
+        end
+        ctr.Target=nil;ctr.OnTarget=false
+        if ctr.UEState==1 then
+            if now-ctr.UEStateAt>=15 then ctr.UEState=2;ctr.UEStateAt=now
+            else
+                root.AssemblyLinearVelocity=Vector3.new(0,ctr.VoidSpeed,0)
+                if now-ctr.LastScatter>=10 then
+                    ctr.LastScatter=now
+                    root.CFrame=CFrame.new(root.Position+Vector3.new(rng:NextNumber(-2500,2500),rng:NextNumber(500,1200),rng:NextNumber(-2500,2500)))*CFrame.Angles(-math.pi/2,0,0)
+                end
+            end
+        else
+            hold(root,root.Position-Vector3.new(0,500,0),-math.pi/2)
+            ctr.UEState=1;ctr.UEStateAt=now;ctr.LastScatter=now
+        end
+    end
+    local function tick(dt)
+        if not ctr.Enabled then return end
+        if modesBusy() then
+            if ctr.Active then reset(false) end
+            return
+        end
+        local root,hum,char=rootAndHumanoid()
+        if not root then reset(false);return end
+        local now=os.clock()
+        if not ctr.Active or ctr.Root~=root or ctr.Character~=char then initialize(root,hum,char,now) end
+        dt=math.clamp(tonumber(dt) or 0,0,.10)
+        if ctr.Mode=='UE Counter' then ue(root,hum,now)
+        elseif ctr.Mode=='ue counter v67' then
+            if now-ctr.LastV67>=ctr.V67Cooldown then
+                ctr.LastV67=now
+                root.CFrame=CFrame.new(root.Position+Vector3.new(0,ctr.V67Distance,0))
+            end
+        else kiciaOrSolix(root,dt,now) end
+    end
+    local function setEnabled(v)
+        v=v==true
+        if ctr.Enabled==v then return end
+        ctr.Enabled=v;ctr.Generation+=1
+        if not v then
+            if ctr.Connection then ctr.Connection:Disconnect();ctr.Connection=nil end
+            if ctr.Respawn then ctr.Respawn:Disconnect();ctr.Respawn=nil end
+            reset(true)
+        else
+            ctr.Connection=run.Heartbeat:Connect(function(dt)
+                local ok,err=pcall(tick,dt)
+                if not ok and os.clock()-ctr.LastError>2 then
+                    ctr.LastError=os.clock();warn('[Mod Counter] '..tostring(err))
+                end
+            end)
+            ctr.Respawn=localPlayer.CharacterAdded:Connect(function() reset(false) end)
+        end
+    end
+    env.__MOD_COUNTER_V78_SET=setEnabled
+    env.__MOD_COUNTER_V78_MODE=function(v)
+        if type(v)~='string' then return end
+        if v~='UE Counter' and v~='ue counter v67' and v~='Kicia Counter' and v~='Solix Counter' then return end
+        if ctr.Mode~=v then reset(false);ctr.Mode=v end
+    end
+    env.__MOD_COUNTER_V78_PARAM=function(field,value)
+        if ctr[field]~=nil and type(ctr[field])=='number' then
+            ctr[field]=tonumber(value) or ctr[field]
+            if (field=='Radius' or field=='Depth') and ctr.Active and ctr.Mode=='Solix Counter' and ctr.Root then
+                pcall(buildStops,ctr.Root)
+            end
+        end
+    end
+end
+
 local result = runApplication()
 __modV62BootPhase('runApplication: complete')
 -- v72: ensure the menu stays closed after automatic resume even when a UI
