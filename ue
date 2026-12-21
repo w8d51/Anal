@@ -1961,9 +1961,10 @@ function Native.configuration(captures)
                     local epoch = state.generation
                     local started = os.clock()
                     local applied, checked = 0, 0
-                    -- Short, predictable batches keep callback-heavy options responsive.
-                    while state.cursor <= #items and applied < 28 and checked < 256
-                        and os.clock()-started < 0.003 do
+                    -- v63: process more ready controls per frame while retaining a
+                    -- strict CPU-time limit; callbacks remain the natural bottleneck.
+                    while state.cursor <= #items and applied < 64 and checked < 768
+                        and os.clock()-started < 0.007 do
                         if epoch ~= state.generation then break end
                         local item = items[state.cursor]
                         state.cursor += 1
@@ -1997,7 +1998,7 @@ function Native.configuration(captures)
                         end
                         state.items=pending
                         state.cursor=1
-                        if #pending>0 then task.wait(0.08) end
+                        if #pending>0 then task.wait(0.025) end
                     end
                     if #state.items==0 then break end
                     runService.Heartbeat:Wait()
@@ -2071,7 +2072,7 @@ function Native.configuration(captures)
                 if catalog and catalog.type=='Input' and type(catalog.text)=='string' then
                     local epoch=configLoadState.generation
                     task.spawn(function()
-                        for _,delaySeconds in ipairs({0.75, 2.5, 5.0, 9.0}) do
+                        for _,delaySeconds in ipairs({0.35, 0.75, 1.5, 2.5}) do
                             task.wait(delaySeconds)
                             if control.stopped or configLoadState.generation~=epoch then return end
                             local field=options[cosmeticDataId]
@@ -496281,7 +496282,7 @@ local function __modV53EarlyRoundRage()
         lib.ScreenGui.Destroying:Connect(function() enabled=false;detach() end)
     end
 end
-local __v53_round_ok,__v53_round_error=pcall(__modV53EarlyRoundRage)
+local __v53_round_ok,__v53_round_error=true,nil -- v62 diagnostic: do not force-toggle Rage on round start
 if not __v53_round_ok then warn('[Mod Early Round Rage] '..tostring(__v53_round_error)) end
 
 
@@ -496405,7 +496406,7 @@ local function __modV50AutoMapRuntime()
     end
 end
 
-local __v50_map_ok,__v50_map_err=pcall(__modV50AutoMapRuntime)
+local __v50_map_ok,__v50_map_err=true,nil -- v62 diagnostic: suspend automatic map vote remote calls
 if not __v50_map_ok then warn("[Mod Auto Map] "..tostring(__v50_map_err)) end
 
 
