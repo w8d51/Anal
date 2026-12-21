@@ -2038,13 +2038,19 @@ function Native.configuration(captures)
                         ready[#ready+1]={saved=saved,since=now}
                     end
                 end
+                -- v59: Cosmetics Changer persists the entire per-weapon catalog in one
+                -- Input (JSON). Its consumer may initialize *after* the ordinary UI,
+                -- so import it after the other choices, but before expensive modes.
+                local cosmeticDataId='cosmetics_changer_save_data'
                 -- Stable sort: registered controls first. Priority for ordinary UI values,
-                -- modes last to avoid starting expensive frame loops during config import.
+                -- cosmetics catalog late, and modes last.
                 for _,item in ipairs(ready) do
                     local reg=item.saved.type=='Toggle' and toggles or options
                     local exists=type(reg[item.saved.idx])=='table'
                     local isMode=modeIds[item.saved.idx]==true
-                    item.priority=(isMode and 4 or 0)+(exists and 0 or 2)
+                    local isCosmetics=item.saved.idx==cosmeticDataId
+                    item.priority=(isMode and 6 or isCosmetics and 4 or 0)+(exists and 0 or 2)
+                    if isCosmetics then item.retryAt=os.clock()+12 end
                 end
                 table.sort(ready,function(a,b)
                     if a.priority==b.priority then return a.saved.idx<b.saved.idx end
@@ -2056,6 +2062,26 @@ function Native.configuration(captures)
                 if not configLoadState.running and #ready > 0 then
                     configLoadState.running = true
                     task.defer(configWorker)
+                end
+                -- v59: the original cosmetics widget may be registered/rendered well
+                -- after auto-config begins. Reapply the saved per-weapon JSON only if
+                -- it has been overwritten by late UI initialization; cancel on a
+                -- subsequent config load. Do not touch other option IDs.
+                local catalog=byId[cosmeticDataId]
+                if catalog and catalog.type=='Input' and type(catalog.text)=='string' then
+                    local epoch=configLoadState.generation
+                    task.spawn(function()
+                        for _,delaySeconds in ipairs({0.75, 2.5, 5.0, 9.0}) do
+                            task.wait(delaySeconds)
+                            if control.stopped or configLoadState.generation~=epoch then return end
+                            local field=options[cosmeticDataId]
+                            if type(field)=='table' and type(field.SetValue)=='function'
+                                and field.Value~=catalog.text then
+                                local ok,err=pcall(function() field:SetValue(catalog.text) end)
+                                if not ok then warn('[Mod Cosmetics Restore] '..tostring(err)) end
+                            end
+                        end
+                    end)
                 end
                 return true
             end
@@ -4906,43 +4932,12 @@ function Native.tab(captures)
         end
         -- v54: Recovered layout/flags from Idk(3).txt.
         -- The v51 Automation proxy was not the original UI, and used a wrong Loadout flag.
-        local function __modV54NativeAutomation()
-            local pageName=tostring(capture07.Text or ''):lower()
-            if pageName~='misc' and pageName~='miscellaneous' then return end
-            if tab.__modV54NativeAutomation then return end
-            tab.__modV54NativeAutomation=true
-            local existingT=capture01.Toggles or {}
-            local existingO=capture01.Options or {}
-            local function addToggle(section,id,text)
-                if existingT[id] then return end
-                section:AddToggle(id,{Text=text,Default=false})
-            end
-            local function addDropdown(section,id,text,values,default)
-                if existingO[id] then return end
-                section:AddDropdown(id,{Text=text,Values=values,Default=default})
-            end
-            local function addSlider(section,id,text,default,min,max)
-                if existingO[id] then return end
-                section:AddSlider(id,{Text=text,Default=default,Min=min,Max=max,Rounding=1,Compact=true})
-            end
-            -- These IDs and placements are from the real original source (not proxy callbacks).
-            local loadout=tab:AddGroupbox({Side=1,Name='loadout'})
-            addToggle(loadout,'auto_select_enabled','auto select')
-            local automation=tab:AddTabbox({Name='Automation',Side=2})
-            local queue=automation:AddTab('auto queue')
-            addToggle(queue,'auto_queue_enabled','enabled')
-            addDropdown(queue,'auto_queue_mode','Game Mode',
-                {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
-            local ban=automation:AddTab('auto ban')
-            addToggle(ban,'autoban_maps','ban random map')
-            addSlider(ban,'autoban_map_delay','map ban delay',0,0,5)
-            local weapons={'Riot Shield','Katana','Knife','Shotgun','Assault Rifle','Sniper','Revolver','Uzi','Shorty','Fists','Maul','Spear','Scythe','RPG','Crossbow','Bow','Handgun','Spray','Energy Rifle','Grappler'}
-            addDropdown(ban,'autoban_first','first ban',weapons,'Riot Shield')
-            addDropdown(ban,'autoban_second','second ban',weapons,'Katana')
-        end
+        -- v60: retain the original Auto Queue / Auto Loadout controls and behavior
+        -- from v32. Do not manufacture parallel toggles or call v54 UI injection.
+        -- v61: use v32's original native Auto Ban controls and handlers.
+        -- No replacement Auto Ban group or duplicate flags.
         function tab:AddLeftGroupbox(value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = value038 }),value038)
-            __modV54NativeAutomation()
             __modV56ESPSection()
             __modV24EffectsGroup()
             __modV50AutoMapUI()
@@ -4969,7 +4964,6 @@ function Native.tab(captures)
                     end
                 end
             end
-            __modV54NativeAutomation()
             __modV56ESPSection()
             __modV24EffectsGroup()
             __modV50AutoMapUI()
@@ -496293,66 +496287,92 @@ if not __v53_round_ok then warn('[Mod Early Round Rage] '..tostring(__v53_round_
 
 -- v50: Auto Map, mirrors Solix vote selection when a map ballot is displayed.
 local function __modV50AutoMapRuntime()
+    -- v60: vote from the actual Duel vote state, not rendered TextLabels.
+    -- Retains the v50 UI and flags for existing config compatibility.
     local env=(getgenv and getgenv()) or _G
     local players=game:GetService('Players')
-    local rs=game:GetService('ReplicatedStorage')
-    local lp=players.LocalPlayer
-    if not lp then return end
-    local rt={Alive=true,Enabled=false,Map='Default',LastSignature=nil,LastAttempt=0}
+    local storage=game:GetService('ReplicatedStorage')
+    local player=players.LocalPlayer
+    if not player then return end
     local previous=rawget(env,'__MOD_V50_AUTOMAP_RUNTIME')
     if type(previous)=='table' and type(previous.Stop)=='function' then pcall(previous.Stop) end
+    local rt={Alive=true,Enabled=false,Map='Default',LastVoteKey=nil,LastAttempt=0,
+        Controller=nil,ControllerModule=nil,CurrentDuel=nil,Signal=nil,Connections={}}
     env.__MOD_V50_AUTOMAP_RUNTIME=rt
-    local function visible(inst)
-        local node=inst
-        while node and node~=lp.PlayerGui do
-            if node:IsA('GuiObject') and not node.Visible then return false end
-            if node:IsA('ScreenGui') and not node.Enabled then return false end
-            node=node.Parent
+
+    local function getDuel()
+        local scripts=player:FindFirstChild('PlayerScripts')
+        local controllers=scripts and scripts:FindFirstChild('Controllers')
+        local module=controllers and controllers:FindFirstChild('DuelController')
+        if not module or not module:IsA('ModuleScript') then return nil end
+        if rt.ControllerModule~=module then
+            rt.ControllerModule=module
+            rt.Controller=nil
+            local ok,controller=pcall(require,module)
+            if ok and type(controller)=='table' then rt.Controller=controller end
         end
-        return node==lp.PlayerGui
-    end
-    local function voteRemote()
-        local remotes=rs:FindFirstChild('Remotes')
-        local duels=remotes and remotes:FindFirstChild('Duels')
-        local remote=duels and duels:FindFirstChild('Vote')
-        if remote and remote:IsA('RemoteEvent') then return remote end
+        local ctrl=rt.Controller
+        if type(ctrl)~='table' then return nil end
+        if type(ctrl.GetDuel)=='function' then
+            local ok,duel=pcall(ctrl.GetDuel,ctrl,player)
+            if ok and type(duel)=='table' and type(duel.Get)=='function' then return duel end
+        end
+        local current=ctrl.CurrentObject
+        if type(current)=='table' then
+            if type(current.Get)=='function' then return current end
+            if type(current.ClientDuel)=='table' and type(current.ClientDuel.Get)=='function' then
+                return current.ClientDuel
+            end
+        end
         return nil
     end
-    local function candidateVisible()
-        local gui=lp:FindFirstChildOfClass('PlayerGui')
-        if not gui then return false end
-        local foundMap=false
-        local foundBallot=false
-        -- Do not vote unless Roblox's own voting interface has this option visible.
-        local seen=0
-        for _,item in ipairs(gui:GetDescendants()) do
-            seen+=1
-            if seen>5000 then break end
-            if item:IsA('TextLabel') or item:IsA('TextButton') then
-                local t=tostring(item.Text or '')
-                if t==rt.Map and visible(item) then foundMap=true end
-                local low=t:lower()
-                if visible(item) and (low:find('vote',1,true) or low:find('map',1,true) or low:find('投票',1,true)) then foundBallot=true end
-            end
-            if foundMap and foundBallot then return true end
-        end
-        return false
+    local function getVoteRemote()
+        local remotes=storage:FindFirstChild('Remotes')
+        local duels=remotes and remotes:FindFirstChild('Duels')
+        local vote=duels and duels:FindFirstChild('Vote')
+        return vote and vote:IsA('RemoteEvent') and vote or nil
     end
-    local function step()
+    local function read(duel,key)
+        if type(duel)~='table' or type(duel.Get)~='function' then return nil end
+        local ok,val=pcall(duel.Get,duel,key)
+        return ok and val or nil
+    end
+    local function vote()
         if not rt.Alive or not rt.Enabled or rt.Map=='Default' then return end
-        local remote=voteRemote()
-        if not remote or not candidateVisible() then rt.LastSignature=nil;return end
+        local duel=getDuel()
+        if not duel then rt.LastVoteKey=nil;return end
+        local optionType=read(duel,'VoteOptionsType')
+        if optionType~='Maps' then rt.LastVoteKey=nil;return end
+        local options=read(duel,'VoteOptions')
+        if type(options)~='table' or next(options)==nil then rt.LastVoteKey=nil;return end
+        local picked=nil
+        local values={}
+        for k,opt in pairs(options) do
+            local value=type(opt)=='table' and opt.Name or opt
+            if type(value)=='string' then
+                values[#values+1]=value
+                if value==rt.Map then picked=value end
+            end
+        end
+        if not picked then rt.LastVoteKey=nil;return end
+        local remote=getVoteRemote()
+        if not remote then return end
+        table.sort(values)
+        local signature=tostring(duel)..'|'..table.concat(values,';')..'|'..rt.Map
         local now=os.clock()
-        local signature=tostring(game.JobId)..'|'..rt.Map
-        if rt.LastSignature==signature and now-rt.LastAttempt<10 then return end
-        rt.LastSignature=signature
+        if rt.LastVoteKey==signature and now-rt.LastAttempt<3 then return end
+        rt.LastVoteKey=signature
         rt.LastAttempt=now
-        pcall(function() remote:FireServer(rt.Map) end)
+        local ok,err=pcall(remote.FireServer,remote,picked)
+        if not ok then
+            rt.LastVoteKey=nil
+            warn('[Mod Auto Map] Vote failed: '..tostring(err))
+        end
     end
     function rt.Set(field,value)
         if field=='enabled' then rt.Enabled=value==true
         elseif field=='map' and type(value)=='string' then rt.Map=value end
-        rt.LastSignature=nil
+        rt.LastVoteKey=nil
     end
     function rt.Stop()
         if not rt.Alive then return end
@@ -496363,12 +496383,20 @@ local function __modV50AutoMapRuntime()
     env.__MOD_V50_AUTOMAP_SET=rt.Set
     local toggles=rawget(env,'Toggles')
     local options=rawget(env,'Options')
-    if type(toggles)=='table' and toggles.mod_v50_auto_map_enabled then rt.Set('enabled',toggles.mod_v50_auto_map_enabled.Value) end
-    if type(options)=='table' and options.mod_v50_auto_map_selected then rt.Set('map',options.mod_v50_auto_map_selected.Value) end
+    if type(toggles)=='table' and toggles.mod_v50_auto_map_enabled then
+        rt.Set('enabled',toggles.mod_v50_auto_map_enabled.Value)
+    end
+    if type(options)=='table' and options.mod_v50_auto_map_selected then
+        rt.Set('map',options.mod_v50_auto_map_selected.Value)
+    end
     task.spawn(function()
         while rt.Alive do
-            pcall(step)
-            task.wait(rt.Enabled and .65 or 2)
+            local ok,err=pcall(vote)
+            if not ok and not rt.Warned then
+                rt.Warned=true
+                warn('[Mod Auto Map] Vote logic error: '..tostring(err))
+            end
+            task.wait(rt.Enabled and 0.2 or 1.0)
         end
     end)
     local lib=rawget(env,'Library')
@@ -496381,45 +496409,109 @@ local __v50_map_ok,__v50_map_err=pcall(__modV50AutoMapRuntime)
 if not __v50_map_ok then warn("[Mod Auto Map] "..tostring(__v50_map_err)) end
 
 
--- Manipulation behavior restored from v40.
-local function __modManipulationStabilityV32()
-    local env=(getgenv and getgenv()) or _G
-    local toggles=rawget(env,'Toggles')
-    local options=rawget(env,'Options')
-    if type(toggles)~='table' or type(options)~='table' then return end
-    local manip=toggles.silent_manipulation
-    if type(manip)~='table' or type(manip.OnChanged)~='function' then return end
-    local savedPart,savedVisible
-    local active=false
-    local function setOption(opt,value)
-        if opt and type(opt.SetValue)=='function' then pcall(opt.SetValue,opt,value) end
+-- v58: Manipulation is independent of other feature toggles/options.
+-- The v40 compatibility listener that forced Head and turned Visible Only OFF
+-- has been removed. All other controls keep their selected values.
+
+-- v57 EXPERIMENTAL: correct client-side weapon Raycast direction toward Head
+-- while Manipulation is enabled. Does not fabricate RaycastResult or remote hits.
+local function __modV57ManipulationHeadRay()
+    local env=(type(getgenv)=='function' and getgenv()) or _G
+    if type(hookmetamethod)~='function' or type(getnamecallmethod)~='function' then
+        warn('[mod v57] Manipulation ray hook unavailable in this executor')
+        return
     end
-    local function apply(on)
-        on=on==true
-        if on==active then return end
-        active=on
-        local part=options.targeting_part
-        local visible=toggles.targeting_visibleonly
-        if on then
-            savedPart=part and part.Value or nil
-            savedVisible=visible and visible.Value or nil
-            -- Manipulation should bias the encoded hit toward Head instead of torso.
-            if part then setOption(part,'Head') end
-            -- Let manipulation solve obstructed shots instead of rejecting them before manipulation runs.
-            if visible and visible.Value==true then setOption(visible,false) end
-        else
-            if part and savedPart~=nil then setOption(part,savedPart) end
-            if visible and savedVisible~=nil then setOption(visible,savedVisible) end
+    local old=rawget(env,'__MOD_V57_MANIP_RAY_STATE')
+    if type(old)=='table' then old.enabled=false end
+    local state={enabled=true}
+    env.__MOD_V57_MANIP_RAY_STATE=state
+    local players=game:GetService('Players')
+    local me=players.LocalPlayer
+    if not me then return end
+    local workspace=game:GetService('Workspace')
+    local cache, lastCache={},0
+    local function active()
+        if not state.enabled then return false end
+        local t=rawget(env,'Toggles')
+        if type(t)~='table' then return false end
+        local m=t.silent_manipulation
+        local silent=t.silent_toggle
+        return m and m.Value==true and (not silent or silent.Value==true)
+    end
+    local function headOf(plr)
+        if plr==me then return nil end
+        local character=plr.Character
+        if not character then return nil end
+        local humanoid=character:FindFirstChildOfClass('Humanoid')
+        if humanoid and humanoid.Health<=0 then return nil end
+        if me.Team~=nil and plr.Team~=nil and me.Team==plr.Team then return nil end
+        local head=character:FindFirstChild('HitboxHead')
+            or character:FindFirstChild('PhysicalHitboxHead')
+            or character:FindFirstChild('Head')
+        if head and head:IsA('BasePart') then return head end
+        return nil
+    end
+    local function cachedHeads()
+        local now=os.clock()
+        if now-lastCache<0.20 then return cache end
+        lastCache=now
+        local updated={}
+        for _,plr in ipairs(players:GetPlayers()) do
+            local head=headOf(plr)
+            if head then updated[#updated+1]=head end
         end
+        cache=updated
+        return cache
     end
-    manip:OnChanged(apply)
-    apply(manip.Value)
-    local lib=rawget(env,'Library')
-    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
-        lib.ScreenGui.Destroying:Connect(function() if active then apply(false) end end)
+    local original
+    original=hookmetamethod(workspace,'__namecall',newcclosure(function(self,...)
+        if self~=workspace or not active() then return original(self,...) end
+        if getnamecallmethod()~='Raycast' then return original(self,...) end
+        local origin,direction,params=...
+        if typeof(origin)~='Vector3' or typeof(direction)~='Vector3' then
+            return original(self,...)
+        end
+        local distance=direction.Magnitude
+        if distance<15 or distance>20000 then return original(self,...) end
+        local root=me.Character and me.Character:FindFirstChild('HumanoidRootPart')
+        local camera=workspace.CurrentCamera
+        local cameraPos=camera and camera.CFrame.Position
+        if (not root or (origin-root.Position).Magnitude>16)
+            and (not cameraPos or (origin-cameraPos).Magnitude>16) then
+            return original(self,...)
+        end
+        local aim=direction.Unit
+        local bestHead,bestDeviation=nil,math.huge
+        for _,part in ipairs(cachedHeads()) do
+            if part.Parent then
+                local delta=part.Position-origin
+                local forward=delta:Dot(aim)
+                if forward>0 and forward<=distance+2 then
+                    local lateral=(delta-aim*forward).Magnitude
+                    -- Reject unrelated physics/collision rays and large redirects.
+                    if lateral<math.min(10,forward*0.35) and lateral<bestDeviation then
+                        bestDeviation=lateral
+                        bestHead=part
+                    end
+                end
+            end
+        end
+        if bestHead then
+            local delta=bestHead.Position-origin
+            if delta.Magnitude>0.001 then
+                return original(self,origin,delta.Unit*distance,params)
+            end
+        end
+        return original(self,...)
+    end))
+    local library=rawget(env,'Library')
+    if type(library)=='table' and typeof(library.ScreenGui)=='Instance' then
+        library.ScreenGui.Destroying:Connect(function() state.enabled=false end)
     end
 end
-pcall(__modManipulationStabilityV32)
+local __v57ok,__v57err=pcall(__modV57ManipulationHeadRay)
+if not __v57ok then warn('[mod v57] Manipulation ray hook: '..tostring(__v57err)) end
+
 __modRestoreAutoToggle()
 __modAutoSourceReady()
 local __modLibrary = rawget(sharedEnv, 'Library')
