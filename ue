@@ -85,9 +85,26 @@ local function __modReadFlag()
     end)
     return ok and value==true
 end
--- v72: Silent Load is only for an actual teleport-resumed execution.
--- Having Auto Load enabled during a normal manual launch must not hide the UI.
-local __modSilentBoot = rawget(sharedEnv,'__MOD_AUTOLOAD_RESUME')==true
+-- v96: Silent Load applies on manual and teleport-resumed starts when enabled.
+-- Read the dedicated flag before the VM creates its first UI.
+local __modSilentFlagPath='ModdedUnnamed/silent_load_enabled.txt'
+local function __modReadSilentFlag()
+    if type(isfile)~='function' or type(readfile)~='function' then return false end
+    local ok,value=pcall(function()
+        return isfile(__modSilentFlagPath) and tostring(readfile(__modSilentFlagPath)):match('^%s*(.-)%s*$')=='1'
+    end)
+    return ok and value==true
+end
+local function __modWriteSilentFlag(on)
+    if type(writefile)~='function' then return end
+    task.defer(function()
+        pcall(function()
+            if type(makefolder)=='function' then makefolder('ModdedUnnamed') end
+            writefile(__modSilentFlagPath,on and '1' or '0')
+        end)
+    end)
+end
+local __modSilentBoot = rawget(sharedEnv,'__MOD_AUTOLOAD_RESUME')==true or __modReadSilentFlag()
 local __modSilentFirstTogglePending = __modSilentBoot
 local __modAutoResuming = __modSilentBoot or __modReadFlag()
 sharedEnv.__MOD_AUTOLOAD_RESUME=nil
@@ -3060,6 +3077,44 @@ function Native.toggle(captures)
         capture09[capture05] = capture00
 
         capture03:UpdateDependencyBoxes()
+
+        -- v96: listen to real option changes, including SaveManager config loads.
+        if capture00.Idx=='auto_load_silent' then
+            local function syncSilent(on)
+                __modWriteSilentFlag(on==true)
+                if on==true and __modV61State.Status=='loading' then
+                    __modSilentFirstTogglePending=false
+                    local library=capture03
+                    local visible=false
+                    pcall(function() visible=library.Toggled==true end)
+                    if visible and type(library.Toggle)=='function' then
+                        pcall(function() library:Toggle() end)
+                    end
+                end
+            end
+            table.insert(capture00.ChangedFuncs,syncSilent)
+            -- Existing configs are applied through SetValue, triggering ChangedFuncs.
+            -- Do not persist the default false before a saved config is loaded.
+        end
+
+        -- v96: exact native toggle creation point: immediately after Always Backstab.
+        -- capture01 is its actual host (Groupbox or Tabbox tab). This avoids
+        -- depending on the Weapons group being built through AddLeftGroupbox.
+        if capture00.Idx=='exploits_always_backstab' then
+            local existing=capture03.Toggles and capture03.Toggles['mod_v83_knife_backstab']
+            if not existing and type(capture01.AddToggle)=='function' then
+                local ok,err=pcall(function()
+                    capture01:AddToggle('mod_v83_knife_backstab',{
+                        Text='Knife Backstab',Default=false,
+                        Callback=function(on)
+                            local scope=(getgenv and getgenv()) or _G
+                            scope.__MOD_V83_KNIFE_BACKSTAB=(on==true)
+                        end,
+                    })
+                end)
+                if not ok then warn('[Knife Backstab UI] '..tostring(err)) end
+            end
+        end
     end
 end
 function Native.slider(captures)
@@ -5376,64 +5431,9 @@ function Native.tab(captures)
             __modV66Bind(q,'auto_queue_mode','Game Mode','dropdown',
                 {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
         end
-        -- v95: always expose Knife Backstab in the native weapons group.
-        -- The original VM can register Always Backstab before its UI wrapper is installed.
-        local function __modV83KnifeRow(group,groupTitle)
-            if type(group)~='table' or group.__modV83KnifeWrapped then return group end
-            local native=group.AddToggle
-            if type(native)~='function' then return group end
-            local isWeapons=type(groupTitle)=='string' and groupTitle:lower()=='weapons'
-            group.__modV83KnifeWrapped=true
-            local function addKnife(self)
-                if self.__modV83KnifeAdded then return end
-                local lib=capture01
-                if lib and lib.Toggles and lib.Toggles.mod_v83_knife_backstab then
-                    self.__modV83KnifeAdded=true
-                    return
-                end
-                self.__modV83KnifeAdded=true
-                local created=native(self,'mod_v83_knife_backstab',{
-                    Text='Knife Backstab',Default=false,
-                    Callback=function(v)
-                        local env=(type(getgenv)=='function' and getgenv()) or _G
-                        env.__MOD_V83_KNIFE_BACKSTAB=(v==true)
-                    end,
-                })
-                if not created then self.__modV83KnifeAdded=false end
-            end
-            group.AddToggle=function(self,id,settings)
-                local result=native(self,id,settings)
-                local key=tostring(id or ''):lower()
-                local label=type(settings)=='table' and tostring(settings.Text or ''):lower() or ''
-                if (key=='exploits_always_backstab' or label=='always backstab') and not self.__modV83KnifeAdded then
-                    addKnife(self)
-                end
-                return result
-            end
-            -- If the native toggle was already added, insert Knife before the next
-            -- weapons control, rather than silently omitting it.
-            if isWeapons then
-                local baseDropdown=group.AddDropdown
-                if type(baseDropdown)=='function' then
-                    group.AddDropdown=function(self,id,settings)
-                        if not self.__modV83KnifeAdded then addKnife(self) end
-                        return baseDropdown(self,id,settings)
-                    end
-                end
-                local baseSlider=group.AddSlider
-                if type(baseSlider)=='function' then
-                    group.AddSlider=function(self,id,settings)
-                        if not self.__modV83KnifeAdded then addKnife(self) end
-                        return baseSlider(self,id,settings)
-                    end
-                end
-                -- Final fallback for a weapons section without later controls.
-                task.defer(function()
-                    if not group.__modV83KnifeAdded then addKnife(group) end
-                end)
-            end
-            return group
-        end
+        -- v96: Knife row is inserted by Native.toggle directly after the native
+        -- Always Backstab control is fully registered, regardless of which UI
+        -- container produced it. Do not wrap groupbox creation.
         local function __modV86SkyboxGroup(group)
             if group.__v86SkyWrapped then return group end
             group.__v86SkyWrapped=true
@@ -5485,7 +5485,7 @@ function Native.tab(captures)
             __modV24EffectsGroup()
             __modV66Loadout(group,value038)
             __modV66Queue()
-            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV83KnifeRow(__modV46ManualRageSelector(__modV19GroupESP(group,value038)),value038),value038))
+            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV46ManualRageSelector(__modV19GroupESP(group,value038)),value038))
         end
         function tab:AddRightGroupbox(value040)
             local shownName=type(value040)=='string' and value040:lower()=='name spoofer' and 'spoofer' or value040
@@ -5530,7 +5530,7 @@ function Native.tab(captures)
             __modV24EffectsGroup()
             __modV66Loadout(group,value040)
             __modV66Queue()
-            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV83KnifeRow(__modV46ManualRageSelector(__modV19GroupESP(group,value040)),value040),value040))
+            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV46ManualRageSelector(__modV19GroupESP(group,value040)),value040))
         end
         function tab:AddLeftTabbox(value042)
             local box=tab:AddTabbox({ Name = value042, Side = 1 })
@@ -498330,6 +498330,20 @@ if not __v85_knife_ok then warn('[Ookii Knife Core] '..tostring(__v85_knife_err)
 local __v84_fly_ok,__v84_fly_err=pcall(__modV84NormalTouchFly)
 if not __v84_fly_ok then warn('[Touch Normal Fly] '..tostring(__v84_fly_err)) end
 __modV62BootPhase('runApplication: complete')
+-- v96: Apply the actual Silent Load option (possibly restored from a config)
+-- after UI initialization. A saved true flag also works before UI creation.
+do
+    local lib=rawget(sharedEnv,'Library')
+    if type(lib)=='table' then
+        local opt=lib.Toggles and lib.Toggles.auto_load_silent
+        if opt and opt.Value==true then
+            __modSilentFirstTogglePending=false
+            local visible=false
+            pcall(function() visible=lib.Toggled==true end)
+            if visible and type(lib.Toggle)=='function' then pcall(function() lib:Toggle() end) end
+        end
+    end
+end
 -- v72: ensure the menu stays closed after automatic resume even when a UI
 -- path bypasses the initial Toggle(). Never destroy the library or its controls:
 -- Config/ESP/etc. must continue running, and the hotkey must remain usable.
