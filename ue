@@ -4588,6 +4588,9 @@ function Native.tabBox(captures)
                 end
                 -- v81: Show only the controls belonging to the selected Counter type.
                 -- Keep every slider registered so saved configs still restore hidden modes.
+                -- v94: Keep the returned slider widgets, rather than looking them
+                -- up through the public Options table (which is private in this UI).
+                -- This prevents all Counter types being left visible at once.
                 local counterSliders={}
                 local modeGroups={
                     ['UE Counter']='ue',
@@ -4598,13 +4601,12 @@ function Native.tabBox(captures)
                 local selectedCounter='UE Counter'
                 local function updateCounterVisibility()
                     local active=modeGroups[selectedCounter] or 'ue'
-                    local optionRegistry=capture00.Options
-                        or rawget((getgenv and getgenv()) or _G,'Options') or {}
-                    for id,group in pairs(counterSliders) do
-                        local option=optionRegistry[id]
-                        local holder=option and (option.HolderFrame or option.Container)
+                    local optionRegistry=(capture00 and capture00.Options) or {}
+                    for id,entry in pairs(counterSliders) do
+                        local control=entry.Control or optionRegistry[id]
+                        local holder=entry.Holder or (control and (control.HolderFrame or control.Container))
                         if typeof(holder)=='Instance' and holder:IsA('GuiObject') then
-                            holder.Visible=(group==active)
+                            holder.Visible=(entry.Group==active)
                         end
                     end
                     if type(counter.Resize)=='function' then pcall(counter.Resize,counter) end
@@ -4703,9 +4705,16 @@ function Native.tabBox(captures)
                     capture00:GiveSignal(counterConnection)
                 end
                 local function slider(id,title,field,default,minimum,maximum,rounding,group)
-                    counterSliders[id]=group
-                    counter:AddSlider(id,{Text=title,Default=default,Min=minimum,Max=maximum,
-                        Rounding=rounding or 0,Callback=function(v) invoke('__MOD_COUNTER_V78_PARAM',field,v) end})
+                    local created=counter:AddSlider(id,{
+                        Text=title,Default=default,Min=minimum,Max=maximum,
+                        Compact=false,HideMax=false,Rounding=rounding or 0,
+                        Callback=function(v) invoke('__MOD_COUNTER_V78_PARAM',field,v) end,
+                    })
+                    local holder=created and (created.HolderFrame or created.Container)
+                    counterSliders[id]={Group=group,Control=created,Holder=holder}
+                    if typeof(holder)=='Instance' and holder:IsA('GuiObject') then
+                        holder.Visible=(group==(modeGroups[selectedCounter] or 'ue'))
+                    end
                 end
                 slider('mod_v78_ctr_v67_cooldown','V67 TP Cooldown','V67Cooldown',.2,0,1,2,'v67')
                 slider('mod_v78_ctr_v67_distance','V67 Y Distance','V67Distance',500,100,1000,0,'v67')
@@ -4733,6 +4742,7 @@ function Native.tabBox(captures)
                 slider('mod_v78_ctr_lead','UE Target Lead','Lead',6,0,30,1,'ue')
                 slider('mod_v78_ctr_arm','UE Arm Delay (s)','LegitDelay',3,0,10,1,'ue')
                 slider('mod_v78_ctr_range','UE Target Range','TargetRange',5000,100,50000,0,'ue')
+                updateCounterVisibility()
                 task.defer(updateCounterVisibility)
             end
             -- v86: Avatar is independent of Name Spoofer and does not change streaks.
@@ -5366,26 +5376,61 @@ function Native.tab(captures)
             __modV66Bind(q,'auto_queue_mode','Game Mode','dropdown',
                 {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
         end
-        -- v83: separate Knife Backstab directly after the native Always Backstab row.
-        -- Existing native toggle remains untouched and keeps its own Config ID.
-        local function __modV83KnifeRow(group)
-            if not group or group.__modV83KnifeWrapped then return group end
+        -- v95: always expose Knife Backstab in the native weapons group.
+        -- The original VM can register Always Backstab before its UI wrapper is installed.
+        local function __modV83KnifeRow(group,groupTitle)
+            if type(group)~='table' or group.__modV83KnifeWrapped then return group end
             local native=group.AddToggle
             if type(native)~='function' then return group end
+            local isWeapons=type(groupTitle)=='string' and groupTitle:lower()=='weapons'
             group.__modV83KnifeWrapped=true
+            local function addKnife(self)
+                if self.__modV83KnifeAdded then return end
+                local lib=capture01
+                if lib and lib.Toggles and lib.Toggles.mod_v83_knife_backstab then
+                    self.__modV83KnifeAdded=true
+                    return
+                end
+                self.__modV83KnifeAdded=true
+                local created=native(self,'mod_v83_knife_backstab',{
+                    Text='Knife Backstab',Default=false,
+                    Callback=function(v)
+                        local env=(type(getgenv)=='function' and getgenv()) or _G
+                        env.__MOD_V83_KNIFE_BACKSTAB=(v==true)
+                    end,
+                })
+                if not created then self.__modV83KnifeAdded=false end
+            end
             group.AddToggle=function(self,id,settings)
                 local result=native(self,id,settings)
-                if id=='exploits_always_backstab' and not self.__modV83KnifeAdded then
-                    self.__modV83KnifeAdded=true
-                    native(self,'mod_v83_knife_backstab',{
-                        Text='Knife Backstab',Default=false,
-                        Callback=function(v)
-                            local env=(type(getgenv)=='function' and getgenv()) or _G
-                            env.__MOD_V83_KNIFE_BACKSTAB=(v==true)
-                        end
-                    })
+                local key=tostring(id or ''):lower()
+                local label=type(settings)=='table' and tostring(settings.Text or ''):lower() or ''
+                if (key=='exploits_always_backstab' or label=='always backstab') and not self.__modV83KnifeAdded then
+                    addKnife(self)
                 end
                 return result
+            end
+            -- If the native toggle was already added, insert Knife before the next
+            -- weapons control, rather than silently omitting it.
+            if isWeapons then
+                local baseDropdown=group.AddDropdown
+                if type(baseDropdown)=='function' then
+                    group.AddDropdown=function(self,id,settings)
+                        if not self.__modV83KnifeAdded then addKnife(self) end
+                        return baseDropdown(self,id,settings)
+                    end
+                end
+                local baseSlider=group.AddSlider
+                if type(baseSlider)=='function' then
+                    group.AddSlider=function(self,id,settings)
+                        if not self.__modV83KnifeAdded then addKnife(self) end
+                        return baseSlider(self,id,settings)
+                    end
+                end
+                -- Final fallback for a weapons section without later controls.
+                task.defer(function()
+                    if not group.__modV83KnifeAdded then addKnife(group) end
+                end)
             end
             return group
         end
@@ -5440,7 +5485,7 @@ function Native.tab(captures)
             __modV24EffectsGroup()
             __modV66Loadout(group,value038)
             __modV66Queue()
-            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV83KnifeRow(__modV46ManualRageSelector(__modV19GroupESP(group,value038))),value038))
+            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV83KnifeRow(__modV46ManualRageSelector(__modV19GroupESP(group,value038)),value038),value038))
         end
         function tab:AddRightGroupbox(value040)
             local shownName=type(value040)=='string' and value040:lower()=='name spoofer' and 'spoofer' or value040
@@ -5485,7 +5530,7 @@ function Native.tab(captures)
             __modV24EffectsGroup()
             __modV66Loadout(group,value040)
             __modV66Queue()
-            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV83KnifeRow(__modV46ManualRageSelector(__modV19GroupESP(group,value040))),value040))
+            return __modV86SkyboxGroup(__modV86AvatarGroup(__modV83KnifeRow(__modV46ManualRageSelector(__modV19GroupESP(group,value040)),value040),value040))
         end
         function tab:AddLeftTabbox(value042)
             local box=tab:AddTabbox({ Name = value042, Side = 1 })
@@ -499164,7 +499209,7 @@ do
             task.wait(0.7)
         end
     end)
-    -- v87: source-faithful avatar and in-game HUD identity patcher (win-streak modification removed).
+    -- v93: avatar appearance identity token fixed; lobby icon updates and new GUI roots watched (no streak changes).
     local a={Wanted=false,Enabled=false,UserId=nil,Stopped=false,Run=0}
     local function clearConnection(name)
         local c=e[name]
@@ -499345,6 +499390,9 @@ do
         spoofName = spoofName,
         spoofDisplayName = spoofDisplayName
     }
+    -- v93: Token for all asynchronous callbacks. Previous builds referenced an
+    -- undefined sourceIdentity and silently skipped appearance + accessory updates.
+    local sourceIdentity = env._SpooferIdentity
     
     local spoofHeadshot =
         "rbxthumb://type=AvatarHeadShot&id="
@@ -499927,6 +499975,23 @@ do
     if friend.Character then
         bindCharacter(friend.Character)
     end
+
+    -- v93: Reapply cosmetics when the game refreshes the local character's
+    -- appearance. Do not touch the player's real UserId or the server state.
+    local appearanceRetryAt = setmetatable({}, {__mode='k'})
+    local function reapplyCurrentAppearance()
+        if env._SpooferIdentity ~= sourceIdentity then return end
+        local character=friend.Character
+        if not character or not character.Parent then return end
+        local now=os.clock()
+        if (appearanceRetryAt[character] or 0)+1.5>now then return end
+        appearanceRetryAt[character]=now
+        if not applyingAppearance[character] then applyAppearanceAsync(character) end
+    end
+    table.insert(env._SpooferOnlyUIConnections,
+        friend:GetPropertyChangedSignal('Character'):Connect(function()
+            task.delay(0.6,reapplyCurrentAppearance)
+        end))
     
     env._SpooferOnlyCharacterConnection =
         friend.CharacterAdded:Connect(function(character)
@@ -500071,6 +500136,8 @@ do
             or text == realDisplayName
             or text == realDisplayName .. "\n@" .. realName
             or string.find(text, "@" .. realName, 1, true) ~= nil
+            or (spoofName ~= realName and (text == spoofName or text == "@" .. spoofName))
+            or (spoofDisplayName ~= realDisplayName and text == spoofDisplayName)
     end
     
     local realEntry = setmetatable({}, { __mode = "k" })
@@ -500342,6 +500409,18 @@ do
     
         local connection = root.DescendantAdded:Connect(function(object)
             watchGuiObject(object)
+            if isTextObject(object) then
+                -- A newly generated lobby row may add its icon before its name.
+                task.defer(function()
+                    if env._SpooferIdentity ~= sourceIdentity then return end
+                    local row=object.Parent
+                    if row and row.Parent then
+                        for _,item in ipairs(row:GetDescendants()) do
+                            if isImageObject(item) then patchImageObject(item) end
+                        end
+                    end
+                end)
+            end
         end)
     
         table.insert(env._SpooferOnlyUIConnections, connection)
@@ -500378,10 +500457,13 @@ do
     local thisIdentity = env._SpooferIdentity
     task.spawn(function()
         while env._SpooferIdentity == thisIdentity do
-            task.wait(9)
+            task.wait(3)
             if env._SpooferIdentity ~= thisIdentity then break end
             local pg=LocalPlayer:FindFirstChildOfClass('PlayerGui')
-            if pg then pcall(scanRootOnce,pg) end
+            if pg then
+                if not guiRootSet[pg] then addGuiRoot(pg) end
+                pcall(scanRootOnce,pg)
+            end
         end
     end)
     end
@@ -500439,226 +500521,6 @@ do
         pcall(applySky)
     end)
 
-end
-
--- v88: Outer UI glow. A ScreenGui sibling follows the main window's absolute rectangle.
--- Do not parent the glow inside the window: ClipsDescendants would crop its outer edge.
-do
-    local env=(getgenv and getgenv()) or _G
-    local library=rawget(env,'Library')
-    local screen=type(library)=='table' and library.ScreenGui
-    if typeof(screen)=='Instance' and screen:IsA('ScreenGui') then
-        local connections={}
-        local alive=true
-        local mainFrame=nil
-        local glow=Instance.new('ImageLabel')
-        glow.Name='SisterPrivateOuterGlow'
-        glow.Image='rbxassetid://18245826428'
-        glow.ImageTransparency=0.85
-        glow.ScaleType=Enum.ScaleType.Slice
-        glow.SliceCenter=Rect.new(24,24,76,76)
-        glow.BackgroundTransparency=1
-        glow.BorderSizePixel=0
-        glow.Active=false
-        glow.Selectable=false
-        glow.ZIndex=0
-        glow.Visible=false
-        glow.Parent=screen
-        local function disconnectAll()
-            for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
-            table.clear(connections)
-        end
-        local function isWindowCandidate(obj)
-            if not obj:IsA('GuiObject') or obj==glow or not obj:IsA('Frame') then return false end
-            if not obj:IsDescendantOf(screen) then return false end
-            if obj.Name=='SisterPrivateKeybindOuterGlow' or obj.Name=='SisterPrivateOuterGlow' then return false end
-            if not obj.Visible then return false end
-            local sz=obj.AbsoluteSize
-            if sz.X<240 or sz.Y<180 or sz.X>1600 or sz.Y>1200 then return false end
-            if obj:FindFirstAncestorOfClass('ScrollingFrame') then return false end
-            return true
-        end
-        local function detectMainFrame()
-            local best,bestScore=nil,-math.huge
-            for _,obj in ipairs(screen:GetDescendants()) do
-                if isWindowCandidate(obj) then
-                    local sz=obj.AbsoluteSize
-                    local score=sz.X*sz.Y
-                    -- Prefer actual window containers, not fullscreen blockers.
-                    local nm=tostring(obj.Name):lower()
-                    if nm:find('window',1,true) or nm:find('main',1,true) then score+=20000 end
-                    if sz.X>1100 or sz.Y>850 then score-=1000000 end
-                    if score>bestScore then best,bestScore=obj,score end
-                end
-            end
-            return best
-        end
-        local function update()
-            if not alive or not glow.Parent then return end
-            if not mainFrame or not mainFrame.Parent then glow.Visible=false;return end
-            local size=mainFrame.AbsoluteSize
-            local pos=mainFrame.AbsolutePosition
-            local visible=screen.Enabled and mainFrame.Visible and size.X>0 and size.Y>0
-            local node=mainFrame.Parent
-            while visible and node and node~=screen do
-                if node:IsA('GuiObject') and not node.Visible then visible=false end
-                node=node.Parent
-            end
-            glow.Visible=visible
-            if not visible then return end
-            local margin=32
-            -- Match parent coordinate space, anchor and UDim2 scales exactly.
-            -- AbsolutePosition includes GUI inset; using it for ScreenGui children shifts the glow.
-            if mainFrame.Parent and glow.Parent~=mainFrame.Parent then glow.Parent=mainFrame.Parent end
-            glow.AnchorPoint=mainFrame.AnchorPoint
-            glow.Position=UDim2.new(mainFrame.Position.X.Scale,
-                mainFrame.Position.X.Offset + margin*(2*mainFrame.AnchorPoint.X-1),
-                mainFrame.Position.Y.Scale,
-                mainFrame.Position.Y.Offset + margin*(2*mainFrame.AnchorPoint.Y-1))
-            glow.Size=UDim2.new(mainFrame.Size.X.Scale,mainFrame.Size.X.Offset+margin*2,
-                mainFrame.Size.Y.Scale,mainFrame.Size.Y.Offset+margin*2)
-            glow.ZIndex=math.max(0,mainFrame.ZIndex-1)
-            local color=library.AccentColor
-            if typeof(color)=='Color3' then glow.ImageColor3=color end
-        end
-        local function bindMain(frame)
-            if frame==mainFrame then update();return end
-            disconnectAll()
-            mainFrame=frame
-            if frame then
-                for _,property in ipairs({'AbsolutePosition','AbsoluteSize','Visible'}) do
-                    connections[#connections+1]=frame:GetPropertyChangedSignal(property):Connect(update)
-                end
-                connections[#connections+1]=frame.AncestryChanged:Connect(function()
-                    if not frame:IsDescendantOf(screen) then mainFrame=nil;glow.Visible=false end
-                end)
-            end
-            update()
-        end
-        local function refresh()
-            if not alive then return end
-            if mainFrame and mainFrame:IsDescendantOf(screen) then update();return end
-            bindMain(detectMainFrame())
-        end
-        local treeConnection=screen.DescendantAdded:Connect(function(obj)
-            if not mainFrame and obj:IsA('Frame') then task.defer(refresh) end
-        end)
-        local sizeConnection=screen:GetPropertyChangedSignal('Enabled'):Connect(update)
-        screen.Destroying:Connect(function()
-            alive=false
-            disconnectAll()
-            treeConnection:Disconnect()
-            sizeConnection:Disconnect()
-            if glow.Parent then glow:Destroy() end
-        end)
-        task.defer(refresh)
-        task.delay(0.6,refresh)
-        task.delay(2,refresh)
-    end
-end
-
-
--- v89: Keybind List outer glow, independently following its popup frame.
-do
-    local env=(getgenv and getgenv()) or _G
-    local library=rawget(env,'Library')
-    local screen=type(library)=='table' and library.ScreenGui
-    if typeof(screen)=='Instance' and screen:IsA('ScreenGui') then
-        local halo=Instance.new('ImageLabel')
-        halo.Name='SisterPrivateKeybindOuterGlow'
-        halo.Image='rbxassetid://18245826428'
-        halo.ImageTransparency=0.85
-        halo.ScaleType=Enum.ScaleType.Slice
-        halo.SliceCenter=Rect.new(24,24,76,76)
-        halo.BackgroundTransparency=1
-        halo.BorderSizePixel=0
-        halo.Active=false
-        halo.Selectable=false
-        halo.ZIndex=0
-        halo.Visible=false
-        halo.Parent=screen
-
-        local alive=true
-        local popup=nil
-        local bound={}
-        local function detach()
-            for _,connection in ipairs(bound) do
-                pcall(function() connection:Disconnect() end)
-            end
-            table.clear(bound)
-        end
-        local function findKeybindFrame()
-            local direct=library.KeybindFrame
-            if typeof(direct)=='Instance' and direct:IsA('GuiObject') and direct:IsDescendantOf(screen) then
-                return direct
-            end
-            for _,obj in ipairs(screen:GetDescendants()) do
-                if obj:IsA('GuiObject') and obj.Name=='KeybindFrame' then
-                    return obj
-                end
-            end
-            return nil
-        end
-        local function update()
-            if not alive or not halo.Parent then return end
-            if not popup or not popup:IsDescendantOf(screen) then halo.Visible=false;return end
-            local size=popup.AbsoluteSize
-            local pos=popup.AbsolutePosition
-            local visible=screen.Enabled and popup.Visible and size.X>0 and size.Y>0
-            local parent=popup.Parent
-            while visible and parent and parent~=screen do
-                if parent:IsA('GuiObject') and not parent.Visible then visible=false end
-                parent=parent.Parent
-            end
-            halo.Visible=visible
-            if not visible then return end
-            local margin=24
-            if popup.Parent and halo.Parent~=popup.Parent then halo.Parent=popup.Parent end
-            halo.AnchorPoint=popup.AnchorPoint
-            halo.Position=UDim2.new(popup.Position.X.Scale,
-                popup.Position.X.Offset + margin*(2*popup.AnchorPoint.X-1),
-                popup.Position.Y.Scale,
-                popup.Position.Y.Offset + margin*(2*popup.AnchorPoint.Y-1))
-            halo.Size=UDim2.new(popup.Size.X.Scale,popup.Size.X.Offset+margin*2,
-                popup.Size.Y.Scale,popup.Size.Y.Offset+margin*2)
-            halo.ZIndex=math.max(0,popup.ZIndex-1)
-            local accent=library.AccentColor
-            if typeof(accent)=='Color3' then halo.ImageColor3=accent end
-        end
-        local function bind(frame)
-            if popup==frame then update();return end
-            detach()
-            popup=frame
-            if frame then
-                for _,property in ipairs({'AbsolutePosition','AbsoluteSize','Visible'}) do
-                    bound[#bound+1]=frame:GetPropertyChangedSignal(property):Connect(update)
-                end
-                bound[#bound+1]=frame.AncestryChanged:Connect(function()
-                    if not frame:IsDescendantOf(screen) then bind(nil) end
-                end)
-            end
-            update()
-        end
-        local function refresh()
-            if not alive then return end
-            if popup and popup:IsDescendantOf(screen) then update()
-            else bind(findKeybindFrame()) end
-        end
-        local added=screen.DescendantAdded:Connect(function(obj)
-            if obj.Name=='KeybindFrame' and obj:IsA('GuiObject') then task.defer(refresh) end
-        end)
-        local enabled=screen:GetPropertyChangedSignal('Enabled'):Connect(update)
-        screen.Destroying:Connect(function()
-            alive=false
-            detach()
-            added:Disconnect()
-            enabled:Disconnect()
-            if halo.Parent then halo:Destroy() end
-        end)
-        task.defer(refresh)
-        task.delay(0.5,refresh)
-        task.delay(2,refresh)
-    end
 end
 
 __modV62BootPhase('poststartup: complete')
