@@ -2038,19 +2038,13 @@ function Native.configuration(captures)
                         ready[#ready+1]={saved=saved,since=now}
                     end
                 end
-                -- v59: Cosmetics Changer persists the entire per-weapon catalog in one
-                -- Input (JSON). Its consumer may initialize *after* the ordinary UI,
-                -- so import it after the other choices, but before expensive modes.
-                local cosmeticDataId='cosmetics_changer_save_data'
                 -- Stable sort: registered controls first. Priority for ordinary UI values,
-                -- cosmetics catalog late, and modes last.
+                -- modes last to avoid starting expensive frame loops during config import.
                 for _,item in ipairs(ready) do
                     local reg=item.saved.type=='Toggle' and toggles or options
                     local exists=type(reg[item.saved.idx])=='table'
                     local isMode=modeIds[item.saved.idx]==true
-                    local isCosmetics=item.saved.idx==cosmeticDataId
-                    item.priority=(isMode and 6 or isCosmetics and 4 or 0)+(exists and 0 or 2)
-                    if isCosmetics then item.retryAt=os.clock()+12 end
+                    item.priority=(isMode and 4 or 0)+(exists and 0 or 2)
                 end
                 table.sort(ready,function(a,b)
                     if a.priority==b.priority then return a.saved.idx<b.saved.idx end
@@ -2062,26 +2056,6 @@ function Native.configuration(captures)
                 if not configLoadState.running and #ready > 0 then
                     configLoadState.running = true
                     task.defer(configWorker)
-                end
-                -- v59: the original cosmetics widget may be registered/rendered well
-                -- after auto-config begins. Reapply the saved per-weapon JSON only if
-                -- it has been overwritten by late UI initialization; cancel on a
-                -- subsequent config load. Do not touch other option IDs.
-                local catalog=byId[cosmeticDataId]
-                if catalog and catalog.type=='Input' and type(catalog.text)=='string' then
-                    local epoch=configLoadState.generation
-                    task.spawn(function()
-                        for _,delaySeconds in ipairs({0.75, 2.5, 5.0, 9.0}) do
-                            task.wait(delaySeconds)
-                            if control.stopped or configLoadState.generation~=epoch then return end
-                            local field=options[cosmeticDataId]
-                            if type(field)=='table' and type(field.SetValue)=='function'
-                                and field.Value~=catalog.text then
-                                local ok,err=pcall(function() field:SetValue(catalog.text) end)
-                                if not ok then warn('[Mod Cosmetics Restore] '..tostring(err)) end
-                            end
-                        end
-                    end)
                 end
                 return true
             end
