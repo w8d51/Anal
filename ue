@@ -5594,9 +5594,137 @@ function Native.tab(captures)
             end
             return group
         end
+        -- v130: Keep native Automation UI inside its tabbox, never in extra groupboxes.
+        local __modV130AutomationBox=nil
+        local __modV130MapDone=false
+        local __modV130MapNames={'Arena','Big Graveyard','Docks','Splash','Bridge','Crossroads',
+            'Big Crossroads','Big Backrooms','Battleground','Big Arena','Construction',
+            'Playground','Onyx','Graveyard','Big Splash','Big Onyx','Backrooms','Station','Dimension'}
+        local function __modV130WrapAutomation(box)
+            if not __modV66Misc() or type(box)~='table' or box.__v130Wrapped then return box end
+            box.__v130Wrapped=true
+            local originalAdd=box.AddTab
+            if type(originalAdd)~='function' then return box end
+            box.AddTab=function(self,name,...)
+                local panel=originalAdd(self,name,...)
+                local lower=tostring(name or ''):lower()
+                if lower~='auto queue' and lower~='auto ban' then return panel end
+                __modV130AutomationBox=box
+                box.__v130Seen=box.__v130Seen or {}
+                box.__v130Seen[lower]=true
+                local found={}
+                local baseToggle=panel.AddToggle
+                local baseDropdown=panel.AddDropdown
+                local baseSlider=panel.AddSlider
+                if type(baseToggle)=='function' then
+                    panel.AddToggle=function(p,id,settings)
+                        local created=baseToggle(p,id,settings)
+                        if created then found[id]=true end
+                        return created
+                    end
+                end
+                if type(baseDropdown)=='function' then
+                    panel.AddDropdown=function(p,id,settings)
+                        local created=baseDropdown(p,id,settings)
+                        if created then found[id]=true end
+                        return created
+                    end
+                end
+                if type(baseSlider)=='function' then
+                    panel.AddSlider=function(p,id,settings)
+                        local created=baseSlider(p,id,settings)
+                        if created then found[id]=true end
+                        return created
+                    end
+                end
+                task.delay(1.25,function()
+                    if not panel.Container or not panel.Container.Parent then return end
+                    local function ensureToggle(id,label)
+                        if not found[id] then
+                            __modV66Bind(panel,id,label,'toggle',nil,false)
+                        end
+                    end
+                    local function ensureDropdown(id,label,values,default)
+                        if not found[id] then
+                            __modV66Bind(panel,id,label,'dropdown',values,default)
+                        end
+                    end
+                    if lower=='auto queue' then
+                        ensureToggle('auto_queue_enabled','enabled')
+                        ensureDropdown('auto_queue_mode','Game Mode',
+                            {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
+                    else
+                        ensureToggle('autoban_maps','ban random map')
+                        if not found.autoban_map_delay then
+                            local reg=capture01.Options or {}
+                            local native=reg.autoban_map_delay
+                            local id=native and 'autoban_map_delay_v130_visible' or 'autoban_map_delay'
+                            if not found[id] then panel:AddSlider(id,{Text='map ban delay',Default=native and native.Value or 0,Min=0,Max=5,Rounding=1,
+                                Callback=function(v) if native and native.SetValue then native:SetValue(v) end end}) end
+                        end
+                        local weapons={'Riot Shield','Katana','Knife','Shotgun','Assault Rifle','Sniper','Revolver','Uzi','Shorty','Fists','Maul','Spear','Scythe','RPG','Crossbow','Bow','Handgun','Spray','Energy Rifle','Grappler'}
+                        ensureDropdown('autoban_first','first ban',weapons,'Riot Shield')
+                        ensureDropdown('autoban_second','second ban',weapons,'Katana')
+                    end
+                    if type(panel.Resize)=='function' then pcall(panel.Resize,panel) end
+                end)
+                return panel
+            end
+            return box
+        end
+        local function __modV130MapBeforeLoadout(side,name)
+            if not __modV66Misc() or __modV130MapDone
+                or not tostring(name or ''):lower():find('loadout',1,true) then return end
+            __modV130MapDone=true
+            local map=tab:AddGroupbox({Side=side,Name='auto map'})
+            __modV66Bind(map,'mod_v110_auto_map_enabled','Auto Map','toggle',nil,false)
+            __modV66Bind(map,'mod_v110_auto_map_selection','Map','dropdown',__modV130MapNames,'Arena')
+        end
+        -- Add Map before the native Loadout group, in the very same column.
+        -- This maintains the actual UIListLayout order rather than a delayed append.
+        local function __modV130ExpandLoadout(group,name)
+            if not __modV66Misc() or not tostring(name or ''):lower():find('loadout',1,true) then return group end
+            local base=group.AddDropdown
+            if type(base)~='function' then return group end
+            local pools={
+                Primary={'Assault Rifle','Burst Rifle','Shotgun','Sniper','Bow','Crossbow','RPG','Energy Rifle','Minigun','Flamethrower','Paintball Gun','Wildcat','Gunblade'},
+                Secondary={'Handgun','Revolver','Uzi','Shorty','Daggers','Energy Pistols','Exogun','Spray','Slingshot','Scepter','Warper','Glass Cannon'},
+                Melee={'Knife','Fists','Katana','Riot Shield','Scythe','Maul','Spear','Daggers','Chainsaw','Trowel','Gunstick','Battle Axe'},
+                Utility={'Grenade','Flashbang','Molotov','Smoke Grenade','Medkit','War Horn','Freeze Ray','Satchel','Tripmine','Subspace Tripmine','Jump Pad','Grappler','C4','Dynamite','Firework'},
+            }
+            group.AddDropdown=function(self,id,settings)
+                local slot=type(id)=='string' and id:match('^auto_select_(%a+)$')
+                local fallback=slot and pools[slot]
+                if fallback and type(settings)=='table' then
+                    -- Preserve native order and all options supplied by the game.
+                    local merged,seen={},{}
+                    local function add(v)
+                        if type(v)=='string' and v~='' and not seen[v] then
+                            seen[v]=true;merged[#merged+1]=v
+                        end
+                    end
+                    for _,v in ipairs(settings.Values or {}) do add(v) end
+                    local registry=capture01.Options or {}
+                    local existing=registry[id]
+                    if existing and type(existing.Values)=='table' then
+                        for _,v in ipairs(existing.Values) do add(v) end
+                    end
+                    for _,v in ipairs(fallback) do add(v) end
+                    if type(settings.Default)=='string' then add(settings.Default) end
+                    local cloned={}
+                    for k,v in pairs(settings) do cloned[k]=v end
+                    cloned.Values=merged
+                    settings=cloned
+                end
+                return base(self,id,settings)
+            end
+            return group
+        end
         function tab:AddLeftGroupbox(value038)
             local shownName=type(value038)=='string' and value038:lower()=='name spoofer' and 'spoofer' or value038
+            __modV130MapBeforeLoadout(1,value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = shownName }),value038)
+            __modV130ExpandLoadout(group,value038)
             -- v62: native Automation / loadout UI already exists; do not build duplicate controls.
             -- v67: Rank ESP / Glow ESP removed
             __modV24EffectsGroup()
@@ -5606,7 +5734,9 @@ function Native.tab(captures)
         end
         function tab:AddRightGroupbox(value040)
             local shownName=type(value040)=='string' and value040:lower()=='name spoofer' and 'spoofer' or value040
+            __modV130MapBeforeLoadout(2,value040)
             local group = __modV18InfoSpoofer(self:AddGroupbox({ Side = 2, Name = shownName }),value040)
+            __modV130ExpandLoadout(group,value040)
             if type(value040) == 'string' and value040:lower() == 'character' then
                 local originalAddToggle = group.AddToggle
                 if type(originalAddToggle) == 'function' then
@@ -5651,10 +5781,10 @@ function Native.tab(captures)
         end
         function tab:AddLeftTabbox(value042)
             local box=tab:AddTabbox({ Name = value042, Side = 1 })
-            return box
+            return __modV130WrapAutomation(box)
         end
         function tab:AddRightTabbox(value044)
-            return tab:AddTabbox({ Name = value044, Side = 2 })
+            return __modV130WrapAutomation(tab:AddTabbox({ Name = value044, Side = 2 }))
         end
         function tab:Remove()
             table.clear(tab)
@@ -5676,64 +5806,43 @@ function Native.tab(captures)
             tab:Resize()
         end)
 
-        -- v122: native Misc automation rows may be skipped by the VM during startup.
-        -- Defer the fallback until the tab's native children have been populated.
-        if __modV66Misc() and not tab.__modV122AutomationScheduled then
-            tab.__modV122AutomationScheduled=true
+        -- v130: No standalone Auto Queue/Auto Map fallback sections. Native Automation
+        -- tab panes are hydrated by __modV130WrapAutomation below.
+
+        -- v131: The VM builds native Automation panes asynchronously. A fixed 2-second
+        -- timeout raced this creation and sometimes produced a second Automation tabbox.
+        -- Reconcile only after the VM has finished, and only once for this Misc tab.
+        if __modV66Misc() then
             task.spawn(function()
-                -- Give native UI construction precedence. Running the fallback only
-                -- after it settles avoids duplicate controls and clipped tabboxes.
-                task.wait(2)
+                local started=os.clock()
+                while typeof(capture13)=='Instance' and capture13.Parent
+                    and __modV61State.Status=='loading' and os.clock()-started<65 do
+                    task.wait(0.15)
+                end
                 if typeof(capture13)~='Instance' or not capture13.Parent then return end
-                local function hasLabel(needle)
-                    for _,root in ipairs({capture03,capture05}) do
-                        if typeof(root)=='Instance' then
-                            for _,obj in ipairs(root:GetDescendants()) do
-                                if (obj:IsA('TextLabel') or obj:IsA('TextButton'))
-                                    and tostring(obj.Text or ''):lower()==needle then
-                                    return true
-                                end
-                            end
-                        end
+                if __modV61State.Status~='ready' then return end
+                -- Give deferred original UI builders time to complete before checking.
+                task.wait(0.6)
+                if not capture13.Parent then return end
+                local ok,err=pcall(function()
+                    local box=__modV130AutomationBox
+                    if not box then
+                        box=__modV130WrapAutomation(tab:AddTabbox({Name='Automation',Side=2}))
                     end
-                    return false
-                end
-                local registryT=capture01.Toggles or {}
-                local registryO=capture01.Options or {}
-                -- v110 previously declared these controls inside an unused function;
-                -- make them visible regardless of the game's native Automation path.
-                -- Queue controls may exist in config without any visible UI rows.
-                -- Only add the fallback when the native section was truly omitted.
-                if not hasLabel('auto queue') then
-                    local success,err=pcall(function()
-                        local queue=tab:AddGroupbox({Side=2,Name='auto queue'})
-                        __modV66Bind(queue,'auto_queue_enabled','enabled','toggle',nil,false)
-                        __modV66Bind(queue,'auto_queue_mode','Game Mode','dropdown',
-                            {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
-                    end)
-                    if not success then warn('[Mod v122 Auto Queue UI] '..tostring(err)) end
-                end
-                -- v127: Place Auto Map directly below Auto Queue in the Misc right column.
-                if not hasLabel('auto map') then
-                    local success,err=pcall(function()
-                        local map=tab:AddGroupbox({Side=2,Name='auto map'})
-                        if registryT.mod_v110_auto_map_enabled then
-                            __modV66Bind(map,'mod_v110_auto_map_enabled','Auto Map','toggle',nil,false)
-                        else
-                            map:AddToggle('mod_v110_auto_map_enabled',{
-                                Text='Auto Map',Default=false,
-                            })
-                        end
-                        if registryO.mod_v110_auto_map_selection then
-                            __modV66Bind(map,'mod_v110_auto_map_selection','Map','dropdown',{'Arena','Big Graveyard','Docks','Splash','Bridge','Crossroads','Big Crossroads','Big Backrooms','Battleground','Big Arena','Construction','Playground','Onyx','Graveyard','Big Splash','Big Onyx','Backrooms','Station','Dimension'},'Arena')
-                        else
-                            map:AddDropdown('mod_v110_auto_map_selection',{
-                                Text='Map',Values={'Arena','Big Graveyard','Docks','Splash','Bridge','Crossroads','Big Crossroads','Big Backrooms','Battleground','Big Arena','Construction','Playground','Onyx','Graveyard','Big Splash','Big Onyx','Backrooms','Station','Dimension'},Default='Arena',AllowNull=false,
-                            })
+                    if not box or box.__v131Reconciled then return end
+                    box.__v131Reconciled=true
+                    local seen=box.__v130Seen or {}
+                    if not seen['auto queue'] then box:AddTab('auto queue',true) end
+                    if not seen['auto ban'] then box:AddTab('auto ban',false) end
+                    -- Final layout pass after the last pane has its rows.
+                    task.defer(function()
+                        if capture13.Parent then
+                            pcall(function() tab:Resize() end)
+                            __modRefreshLayout()
                         end
                     end)
-                    if not success then warn('[Mod v122 Auto Map UI] '..tostring(err)) end
-                end
+                end)
+                if not ok then warn('[Mod v131 Automation] '..tostring(err)) end
             end)
         end
 
@@ -495607,6 +495716,9 @@ local function startGodModeController()
             -- A previous Void position that survived restoration must never
             -- become the next base position. Skip this frame instead.
             if voidPosition ~= nil then return end
+            -- JumpRequest may arrive before Humanoid changes its state.
+            -- Respect the short jump window before performing any Void write.
+            if os.clock() < (tonumber(rawget(env,'__MOD_JUMP_PROTECT_UNTIL')) or 0) then return end
             -- Do not rewrite the root during jump/slide transitions.
             local hum=character:FindFirstChildOfClass('Humanoid')
             if hum then
@@ -495759,6 +495871,8 @@ local flyActive=type(flyToggles)=='table' and
     ((flyToggles.movement_fly and flyToggles.movement_fly.Value==true) or
      (flyToggles.movement_mobile_fly and flyToggles.movement_mobile_fly.Value==true))
 if flyActive then return end -- Fly owns root position while moving.
+-- Do not teleport between the input event and the physics jump state change.
+if os.clock() < (tonumber(rawget(env,'__MOD_JUMP_PROTECT_UNTIL')) or 0) then return end
 local state=gm.Humanoid and gm.Humanoid:GetState()
 if state==Enum.HumanoidStateType.Jumping or state==Enum.HumanoidStateType.Freefall
     or state==Enum.HumanoidStateType.Landed then return end
@@ -501420,6 +501534,54 @@ do
         library.ScreenGui.Destroying:Connect(function()
             running=false
             conn:Disconnect()
+        end)
+    end
+end
+
+-- v129: Preserve Infinite Jump while native God/Unko temporarily own root CFrame.
+-- Do not create a second infinite-jump setting: use the existing config toggle.
+do
+    local env=(type(getgenv)=='function' and getgenv()) or _G
+    local uis=game:GetService('UserInputService')
+    local player=game:GetService('Players').LocalPlayer
+    local lastJump=0
+    local connection=uis.JumpRequest:Connect(function()
+        local toggles=rawget(env,'Toggles')
+        if type(toggles)~='table' then return end
+        local jump=toggles.movement_infinite_double_jump
+        if not (jump and jump.Value==true) then return end
+        local god=toggles.yurei_god_mode
+        local unko=toggles.mod_unko_mode
+        if not ((god and god.Value==true) or (unko and unko.Value==true)) then return end
+        local now=os.clock()
+        if now-lastJump<0.12 then return end
+        lastJump=now
+        -- Protect against a Void teleport before Humanoid enters Jumping/Freefall.
+        rawset(env,'__MOD_JUMP_PROTECT_UNTIL',now+0.4)
+        local character=player and player.Character
+        local humanoid=character and character:FindFirstChildOfClass('Humanoid')
+        local root=character and character:FindFirstChild('HumanoidRootPart')
+        if not humanoid or humanoid.Health<=0 or not root then return end
+        -- Only restore the saved CFrame of the current frame; never restore a
+        -- velocity snapshot, which would swallow the jump impulse.
+        local controller=rawget(env,'__MOD_UNKO_CONTROLLER')
+        local unkoState=type(controller)=='table' and controller.UnkoMode
+        if type(unkoState)=='table' and type(unkoState.Restore)=='function' then
+            pcall(unkoState.Restore)
+        end
+        local velocity=root.AssemblyLinearVelocity
+        local jumpVelocity=math.max(tonumber(humanoid.JumpPower) or 50,50)
+        pcall(function()
+            humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+            humanoid.Jump=true
+            root.AssemblyLinearVelocity=Vector3.new(velocity.X,math.max(velocity.Y,jumpVelocity),velocity.Z)
+        end)
+    end)
+    local lib=rawget(env,'Library')
+    if type(lib)=='table' and typeof(lib.ScreenGui)=='Instance' then
+        lib.ScreenGui.Destroying:Connect(function()
+            connection:Disconnect()
+            rawset(env,'__MOD_JUMP_PROTECT_UNTIL',nil)
         end)
     end
 end
