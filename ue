@@ -501625,6 +501625,120 @@ do
     end
 end
 
+-- v137: Knife stationary-target attack fallback.
+-- The original Rage attack loop remains responsible for moving targets.
+-- This fallback only starts a melee attack when the equipped item is Knife,
+-- Rage is active, and a stationary opponent is inside genuine melee reach.
+local function __modV137StationaryKnifeAttack()
+    if game.GameId~=6035872082 then return end
+    local env=(type(getgenv)=='function' and getgenv()) or _G
+    local key='__MOD_V137_KNIFE_FALLBACK'
+    local previous=rawget(env,key)
+    if type(previous)=='table' and type(previous.Stop)=='function' then pcall(previous.Stop) end
+    local players=game:GetService('Players')
+    local rs=game:GetService('ReplicatedStorage')
+    local me=players.LocalPlayer
+    if not me then return end
+    local rt={Alive=true,LastAttack=0,Controller=nil,Utility=nil,Enum=nil}
+    env[key]=rt
+    local function toggled(id)
+        local t=rawget(env,'Toggles')
+        return type(t)=='table' and t[id] and t[id].Value==true
+    end
+    local function isKnife(item)
+        if type(item)~='table' then return false end
+        local name=''
+        pcall(function()
+            local info=item.Info
+            name=tostring((type(info)=='table' and (info.Name or info.ItemName))
+                or item.Name or item.ItemName or (item.ViewModel and item.ViewModel.Name) or '')
+        end)
+        name=name:lower()
+        return name=='knife' or name:find('knife',1,true)~=nil
+    end
+    local function module(folder,name)
+        local obj=folder and folder:FindFirstChild(name)
+        if not obj or not obj:IsA('ModuleScript') then return nil end
+        local ok,result=pcall(require,obj)
+        return ok and result or nil
+    end
+    local function resolve()
+        local scripts=me:FindFirstChild('PlayerScripts')
+        local controllers=scripts and scripts:FindFirstChild('Controllers')
+        if not rt.Controller then rt.Controller=module(controllers,'FighterController') end
+        local modules=rs:FindFirstChild('Modules')
+        if not rt.Utility then rt.Utility=module(modules,'Utility') end
+        if not rt.Enum then rt.Enum=module(modules,'EnumLibrary') end
+        local remotes=rs:FindFirstChild('Remotes')
+        local replication=remotes and remotes:FindFirstChild('Replication')
+        local fighter=replication and replication:FindFirstChild('Fighter')
+        return fighter and fighter:FindFirstChild('UseItem')
+    end
+    local function targetAt(root)
+        local best,dist=nil,math.huge
+        for _,plr in ipairs(players:GetPlayers()) do
+            if plr~=me and (not me.Team or not plr.Team or plr.Team~=me.Team) then
+                local char=plr.Character
+                local h=char and char:FindFirstChildOfClass('Humanoid')
+                local part=char and char:FindFirstChild('HumanoidRootPart')
+                local head=char and (char:FindFirstChild('HitboxHead') or char:FindFirstChild('Head'))
+                if h and h.Health>0 and part and head and head:IsA('BasePart') then
+                    local d=(part.Position-root.Position).Magnitude
+                    local speed=part.AssemblyLinearVelocity.Magnitude
+                    if d<=20 and d<dist and speed<1.25 then
+                        local sameTeam=me:GetAttribute('TeamID')~=nil and me:GetAttribute('TeamID')==plr:GetAttribute('TeamID')
+                        local sameEnv=me.Character and me.Character:GetAttribute('EnvironmentID')~=nil
+                            and me.Character:GetAttribute('EnvironmentID')~=char:GetAttribute('EnvironmentID')
+                        if not sameTeam and not sameEnv then best,dist=head,d end
+                    end
+                end
+            end
+        end
+        return best
+    end
+    function rt.Stop()
+        rt.Alive=false
+        if rawget(env,key)==rt then rawset(env,key,nil) end
+    end
+    task.spawn(function()
+        while rt.Alive do
+            task.wait(0.12)
+            if not rt.Alive or not toggled('ragebot_enabled') or toggled('yurei_god_mode')
+                or toggled('mod_unko_mode') or toggled('yurei_baiting') then continue end
+            local now=os.clock()
+            if now-rt.LastAttack<0.5 then continue end
+            local character=me.Character
+            local root=character and character:FindFirstChild('HumanoidRootPart')
+            local h=character and character:FindFirstChildOfClass('Humanoid')
+            if not root or not h or h.Health<=0 then continue end
+            local remote=resolve()
+            local fighter=rt.Controller and rt.Controller.LocalFighter
+            local item=fighter and fighter.EquippedItem
+            if not remote or not rt.Utility or not rt.Enum or not isKnife(item) then continue end
+            local head=targetAt(root)
+            if not head then continue end
+            local ok=pcall(function()
+                local id=item:Get('ObjectID')
+                local attack=rt.Enum:ToEnum('StartShooting')
+                local from=root.Position+Vector3.new(0,1.4,0)
+                local hit=head.Position
+                local aim=CFrame.lookAt(from,hit)
+                local offset=head.CFrame:ToObjectSpace(CFrame.new(hit))
+                local payload={ [utf8.char(1)]={
+                    [utf8.char(0)]=rt.Utility:EncodeCFrame(aim),
+                    [utf8.char(1)]=rt.Utility:EncodeCFrame(head.CFrame),
+                    [utf8.char(2)]=head,
+                    [utf8.char(3)]=rt.Utility:EncodeCFrame(offset),
+                } }
+                remote:FireServer(id,attack,payload,nil)
+            end)
+            if ok then rt.LastAttack=now end
+        end
+    end)
+end
+local __v137_knife_ok,__v137_knife_err=pcall(__modV137StationaryKnifeAttack)
+if not __v137_knife_ok then warn('[Mod Knife Stationary] '..tostring(__v137_knife_err)) end
+
 -- v129: Preserve Infinite Jump while native God/Unko temporarily own root CFrame.
 -- Do not create a second infinite-jump setting: use the existing config toggle.
 do
