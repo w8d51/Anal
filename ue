@@ -2794,9 +2794,11 @@ function Native.keyPicker(captures)
                 local keypickerListMode = capture04.KeypickerListMode
                 local value028 = capture00:GetState()
 
-                if keypickerListMode == 'Active' and capture00.Parent.Type == 'Toggle' and (not value028 or not capture00.Parent.Value) then
+                -- v142: a disabled parent toggle must never appear in the keybind overlay.
+                -- Refreshing only on input left stale labels visible until the player moved/opened UI.
+                if capture00.Parent and capture00.Parent.Type == 'Toggle' and capture00.Parent.Value ~= true then
                     capture05.Visible = false
-                elseif keypickerListMode == 'Toggled' and capture00.Parent.Type == 'Toggle' and not capture00.Parent.Value then
+                elseif keypickerListMode == 'Active' and not value028 then
                     capture05.Visible = false
                 else
                     value023(value028)
@@ -3014,6 +3016,15 @@ function Native.keyPicker(captures)
             end
         end))
         capture00:Update()
+        -- v142: keep the keybind overlay synchronized with toggle/config changes,
+        -- without waiting for mouse or keyboard input to refresh it.
+        if capture08 and capture08.Type == 'Toggle' and type(capture08.OnChanged) == 'function' then
+            capture08:OnChanged(function()
+                if capture00 and type(capture00.Update) == 'function' then
+                    capture00:Update()
+                end
+            end)
+        end
 
         capture10[capture06] = capture00
     end
@@ -4272,9 +4283,9 @@ function Native.tabBox(captures)
                 ZIndex = 7,
                 Parent = value018,
             })
-            -- v82: Ragebot | Counter | Priority, independently of creation order.
+            -- v141: Ragebot | v2 | Counter | Priority, in the same Tabbox.
             do
-                local rank={ragebot=1,counter=2,priority=3}
+                local rank={ragebot=1,v2=2,counter=3,priority=4}
                 local key=type(value015)=='string' and value015:lower() or ''
                 if rank[key] then
                     value018.LayoutOrder=rank[key]
@@ -5477,11 +5488,13 @@ function Native.tab(captures)
                         seen[v]=true; merged[#merged+1]=v
                     end
                 end
-                for _,v in ipairs(values) do add(v) end
                 if native and type(native.Values)=='table' then
                     for _,v in ipairs(native.Values) do add(v) end
+                else
+                    for _,v in ipairs(values) do add(v) end
                 end
-                add(initial)
+                -- Preserve selected item only before native values become available.
+                if not native then add(initial) end
                 values=merged
             end
             if kind=='toggle' then
@@ -5494,10 +5507,6 @@ function Native.tab(captures)
             if dest==id then return end
             local row=reg[dest]
             if not row then return end
-            local stablePool={}
-            if isLoadout and type(values)=='table' then
-                for _,v in ipairs(values) do stablePool[#stablePool+1]=v end
-            end
             task.spawn(function()
                 -- Config loads asynchronously. An explicit UI selection wins only
                 -- after the actual user changes the dropdown.
@@ -5511,23 +5520,24 @@ function Native.tab(captures)
                         if pendingChoice~=nil then
                             if forward(pendingChoice) then pendingChoice=nil end
                         end
-                        -- v136: late native list hydration must expand the visible
-                        -- dropdown, not replace its available choices with a short list.
-                        if isLoadout and type(row.SetValues)=='function' then
-                            local merged,seen={},{}
-                            local function addChoice(v)
+                        -- v141: mirror ONLY the native live choices, including shrinkage.
+                        -- Deduplication here prevents ghost entries after map/config changes.
+                        if isLoadout and type(row.SetValues)=='function' and type(target.Values)=='table' then
+                            local correct,seen={},{}
+                            for _,v in ipairs(target.Values) do
                                 if type(v)=='string' and v~='' and not seen[v] then
-                                    seen[v]=true
-                                    merged[#merged+1]=v
+                                    seen[v]=true;correct[#correct+1]=v
                                 end
                             end
-                            for _,v in ipairs(stablePool) do addChoice(v) end
-                            for _,v in ipairs(row.Values or {}) do addChoice(v) end
-                            for _,v in ipairs(target.Values or {}) do addChoice(v) end
-                            addChoice(target.Value)
-                            if #merged>#(row.Values or {}) then
+                            local changed=#correct~=#(row.Values or {})
+                            if not changed then
+                                for i,v in ipairs(correct) do
+                                    if (row.Values or {})[i]~=v then changed=true;break end
+                                end
+                            end
+                            if changed then
                                 syncing=true
-                                pcall(function() row:SetValues(merged) end)
+                                pcall(function() row:SetValues(correct) end)
                                 syncing=false
                             end
                         end
@@ -5748,65 +5758,13 @@ function Native.tab(captures)
         end
         -- Add Map before the native Loadout group, in the very same column.
         -- This maintains the actual UIListLayout order rather than a delayed append.
+        -- v141: native Loadout dropdown is authoritative. Do not inject hard-coded
+        -- weapons or retain a growing union of historic lists.
         local function __modV130ExpandLoadout(group,name)
-            if not tostring(name or ''):lower():find('loadout',1,true) then return group end
-            local base=group.AddDropdown
-            if type(base)~='function' then return group end
-            local pools={
-                Primary={'Assault Rifle','Burst Rifle','Shotgun','Sniper','Bow','Crossbow','RPG','Energy Rifle','Minigun','Flamethrower','Paintball Gun','Wildcat','Gunblade'},
-                Secondary={'Handgun','Revolver','Uzi','Shorty','Daggers','Energy Pistols','Exogun','Spray','Slingshot','Scepter','Warper','Glass Cannon'},
-                Melee={'Knife','Fists','Katana','Riot Shield','Scythe','Maul','Spear','Daggers','Chainsaw','Trowel','Gunstick','Battle Axe'},
-                Utility={'Grenade','Flashbang','Molotov','Smoke Grenade','Medkit','War Horn','Freeze Ray','Satchel','Tripmine','Subspace Tripmine','Jump Pad','Grappler','C4','Dynamite','Firework'},
-            }
-            group.AddDropdown=function(self,id,settings)
-                local slot=type(id)=='string' and id:match('^auto_select_(%a+)$')
-                local fallback=slot and pools[slot]
-                if fallback and type(settings)=='table' then
-                    -- Preserve native order and all options supplied by the game.
-                    local merged,seen={},{}
-                    local function add(v)
-                        if type(v)=='string' and v~='' and not seen[v] then
-                            seen[v]=true;merged[#merged+1]=v
-                        end
-                    end
-                    for _,v in ipairs(settings.Values or {}) do add(v) end
-                    local registry=capture01.Options or {}
-                    local existing=registry[id]
-                    if existing and type(existing.Values)=='table' then
-                        for _,v in ipairs(existing.Values) do add(v) end
-                    end
-                    for _,v in ipairs(fallback) do add(v) end
-                    if type(settings.Default)=='string' then add(settings.Default) end
-                    local cloned={}
-                    for k,v in pairs(settings) do cloned[k]=v end
-                    cloned.Values=merged
-                    settings=cloned
-                end
-                local control=base(self,id,settings)
-                if fallback and type(control)=='table' and type(control.SetValues)=='function'
-                    and not control.__v140StableValues then
-                    control.__v140StableValues=true
-                    local originalSetValues=control.SetValues
-                    local persistent={}
-                    local seen={}
-                    local function gather(v)
-                        if type(v)=='string' and v~='' and not seen[v] then
-                            seen[v]=true; persistent[#persistent+1]=v
-                        end
-                    end
-                    for _,v in ipairs((settings and settings.Values) or {}) do gather(v) end
-                    for _,v in ipairs(control.Values or {}) do gather(v) end
-                    control.SetValues=function(self,newValues,...)
-                        for _,v in ipairs(newValues or {}) do gather(v) end
-                        return originalSetValues(self,persistent,...)
-                    end
-                end
-                return control
-            end
             return group
         end
-        -- v139: v138 Rage adaptation (not source-identical to Anal.kill); robust UI insertion.
-        -- Preserve the legacy Rage controls and give v2 a separate, right-side panel.
+        -- v141: insert v2 into native Ragebot/Counter/Priority Tabbox.
+        -- Rage v2 remains the v138 adaptation, not exact Anal.kill source.
         local __v138Attached=false
         local __v138State={Enabled=false,Mode='Original Rage',Target=nil,Generation=0,AttackTime=.12,MaximumRange=500,VoidSpam=false,Busy=false,LastAttack=0}
         local __v138Modes={'Original Rage','Illusionary Rage','Elisium Rage','SwiftNoob Rage','Kiciahook Rage','Nemesis Rage','Sleepy Rage'}
@@ -6017,11 +5975,12 @@ function Native.tab(captures)
                 end
             end)
         end
-        local function __v138AttachV2(name)
-            if __v138Attached or not ({ragebot=true,rage=true,['rage bot']=true})[tostring(name or ''):lower()] then return end
+        local function __v138AttachV2(name, tabbox)
+            if __v138Attached or type(tabbox)~='table' or type(tabbox.AddTab)~='function'
+                or not ({ragebot=true,rage=true,['rage bot']=true})[tostring(name or ''):lower()] then return end
             __v138Attached=true
             local ok,errorText=pcall(function()
-                local panel=tab:AddGroupbox({Side=2,Name='v2'})
+                local panel=tabbox:AddTab('v2')
                 panel:AddToggle('mod_v138_rage_enabled',{Text='Rage v2',Default=false,Callback=__v138SetEnabled})
                 panel:AddDropdown('mod_v138_rage_mode',{Text='Rage Mode',Values=__v138Modes,
                     Default='Original Rage',AllowNull=false,Callback=function(v)
@@ -6037,7 +5996,6 @@ function Native.tab(captures)
         function tab:AddLeftGroupbox(value038)
             local shownName=type(value038)=='string' and value038:lower()=='name spoofer' and 'spoofer' or value038
             __modV130MapBeforeLoadout(1,value038)
-            __v138AttachV2(value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = shownName }),value038)
             __modV130ExpandLoadout(group,value038)
             -- v62: native Automation / loadout UI already exists; do not build duplicate controls.
@@ -6050,7 +6008,6 @@ function Native.tab(captures)
         function tab:AddRightGroupbox(value040)
             local shownName=type(value040)=='string' and value040:lower()=='name spoofer' and 'spoofer' or value040
             __modV130MapBeforeLoadout(2,value040)
-            __v138AttachV2(value040)
             local group = __modV18InfoSpoofer(self:AddGroupbox({ Side = 2, Name = shownName }),value040)
             __modV130ExpandLoadout(group,value040)
             if type(value040) == 'string' and value040:lower() == 'character' then
@@ -6150,13 +6107,12 @@ function Native.tab(captures)
                 box.AddTab=function(self,paneName,...)
                     local panel=__v139NativeAddTab(self,paneName,...)
                     if ({ragebot=true,rage=true,['rage bot']=true})[tostring(paneName or ''):lower()] then
-                        local ok,err=pcall(__v138AttachV2,paneName)
+                        local ok,err=pcall(__v138AttachV2,paneName,self)
                         if not ok then warn('[Rage v2 UI] '..tostring(err)) end
                     end
                     return panel
                 end
             end
-            if tostring(value042 or ''):lower()=='ragebot' then pcall(__v138AttachV2,value042) end
             -- v140: Auto Queue works regardless of the Automation column.
             return __v140Automation(box,value042)
         end
@@ -6173,13 +6129,12 @@ function Native.tab(captures)
                 box.AddTab=function(self,paneName,...)
                     local panel=__v139NativeAddTab(self,paneName,...)
                     if ({ragebot=true,rage=true,['rage bot']=true})[tostring(paneName or ''):lower()] then
-                        local ok,err=pcall(__v138AttachV2,paneName)
+                        local ok,err=pcall(__v138AttachV2,paneName,self)
                         if not ok then warn('[Rage v2 UI] '..tostring(err)) end
                     end
                     return panel
                 end
             end
-            if tostring(value044 or ''):lower()=='ragebot' then pcall(__v138AttachV2,value044) end
             return __v140Automation(box,value044)
         end
         function tab:Remove()
