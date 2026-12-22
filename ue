@@ -5495,10 +5495,8 @@ function Native.tab(captures)
                 {'Assault Rifle','Burst Rifle','Shotgun','Sniper','Bow','Crossbow','RPG','Energy Rifle','Minigun','Flamethrower','Paintball Gun','Wildcat','Gunblade'},'Assault Rifle')
             __modV66Bind(group,'auto_select_Secondary','Secondary','dropdown',
                 {'Handgun','Revolver','Uzi','Shorty','Daggers','Energy Pistols','Exogun','Spray','Slingshot','Scepter','Warper','Glass Cannon'},'Handgun')
-            __modV66Bind(group,'auto_select_Melee','Melee','dropdown',
-                {'Knife','Katana','Fists','Scythe','Spear','Riot Shield','Maul','Chainsaw','Battle Axe','Trowel','Glast Shard'},'Knife')
-            __modV66Bind(group,'auto_select_Utility','Utility','dropdown',
-                {'Grenade','Flashbang','Smoke Grenade','Molotov','Medkit','Grappler','Jump Pad','Satchel','War Horn','Freeze Ray','Elixir','Subspace Tripmine'},'Grenade')
+            -- v128: Melee and Utility are already built by the native loadout UI.
+            -- Do not inject second dropdowns with proxy IDs.
             end
             local originalToggle=group.AddToggle
             if type(originalToggle)=='function' then
@@ -5704,6 +5702,18 @@ function Native.tab(captures)
                 local registryO=capture01.Options or {}
                 -- v110 previously declared these controls inside an unused function;
                 -- make them visible regardless of the game's native Automation path.
+                -- Queue controls may exist in config without any visible UI rows.
+                -- Only add the fallback when the native section was truly omitted.
+                if not hasLabel('auto queue') then
+                    local success,err=pcall(function()
+                        local queue=tab:AddGroupbox({Side=2,Name='auto queue'})
+                        __modV66Bind(queue,'auto_queue_enabled','enabled','toggle',nil,false)
+                        __modV66Bind(queue,'auto_queue_mode','Game Mode','dropdown',
+                            {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
+                    end)
+                    if not success then warn('[Mod v122 Auto Queue UI] '..tostring(err)) end
+                end
+                -- v127: Place Auto Map directly below Auto Queue in the Misc right column.
                 if not hasLabel('auto map') then
                     local success,err=pcall(function()
                         local map=tab:AddGroupbox({Side=2,Name='auto map'})
@@ -5723,17 +5733,6 @@ function Native.tab(captures)
                         end
                     end)
                     if not success then warn('[Mod v122 Auto Map UI] '..tostring(err)) end
-                end
-                -- Queue controls may exist in config without any visible UI rows.
-                -- Only add the fallback when the native section was truly omitted.
-                if not hasLabel('auto queue') then
-                    local success,err=pcall(function()
-                        local queue=tab:AddGroupbox({Side=2,Name='auto queue'})
-                        __modV66Bind(queue,'auto_queue_enabled','enabled','toggle',nil,false)
-                        __modV66Bind(queue,'auto_queue_mode','Game Mode','dropdown',
-                            {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
-                    end)
-                    if not success then warn('[Mod v122 Auto Queue UI] '..tostring(err)) end
                 end
             end)
         end
@@ -501193,208 +501192,172 @@ end
 
 -- v121: Rage attack/weapon dropdowns use their original choices; no Utility injection.
 
--- v115: Local visual replication of Anti Aim. C0 is deliberately used here:
--- Transform can be overwritten by the Animator every frame.
+-- v128: Anti Aim Visualize is a local-only rendering layer. It does not alter
+-- the real HumanoidRootPart position or the server's anti-aim implementation.
 do
     local env=(getgenv and getgenv()) or _G
     local players=game:GetService('Players')
-    local runService=game:GetService('RunService')
-    local player=players.LocalPlayer
-    local alive=true
-    local requested=false
-    local baseline={}
-    local currentCharacter=nil
-    local startTime=os.clock()
-    local function getItem(id,options)
-        local collection=rawget(env,options and 'Options' or 'Toggles')
-        return type(collection)=='table' and rawget(collection,id) or nil
-    end
-    local function getValue(id,options,default)
-        local item=getItem(id,options)
+    local run=game:GetService('RunService')
+    local me=players.LocalPlayer
+    local active=true
+    local manual=false
+    local base=setmetatable({}, {__mode='k'})
+    local applied=setmetatable({}, {__mode='k'})
+    local renderedModels=setmetatable({}, {__mode='k'})
+    local previousCharacter=nil
+    local t0=os.clock()
+    local function value(flag, options, fallback)
+        local registry=rawget(env,options and 'Options' or 'Toggles')
+        local item=type(registry)=='table' and registry[flag] or nil
         if type(item)=='table' and item.Value~=nil then return item.Value end
-        return default
+        return fallback
     end
-    local function reset()
-        for joint,original in pairs(baseline) do
-            if joint.Parent then pcall(function() joint.C0=original end) end
-        end
-        table.clear(baseline)
-        currentCharacter=nil
+    local function enabled()
+        return value('anti_aim_enabled',false,false)==true
+            and value('anti_aim_visualize',false,manual)==true
     end
-    local function locate(character)
-        local torso=character:FindFirstChild('Torso')
-        local upper=character:FindFirstChild('UpperTorso')
-        local lower=character:FindFirstChild('LowerTorso')
-        local root=character:FindFirstChild('HumanoidRootPart')
-        local function motor(part,name)
-            local joint=part and part:FindFirstChild(name)
-            return joint and joint:IsA('Motor6D') and joint or nil
-        end
-        local rootJoint=motor(root,'RootJoint') or motor(lower,'Root')
-        local waist=motor(upper,'Waist')
-        local neck=motor(upper,'Neck') or motor(torso,'Neck')
-        return rootJoint,waist,neck
-    end
-    local function angle(mode,custom,axis,now)
-        mode=tostring(mode or ''):lower()
+    local function angle(raw,custom,now,pitch)
+        local mode=tostring(raw or ''):lower()
         if mode:find('custom',1,true) then return tonumber(custom) or 0 end
-        if mode:find('spin',1,true) then return (now-startTime)*180%360 end
-        if mode:find('jitter',1,true) or mode:find('random',1,true) then
-            return math.floor(now*8)%2==0 and 90 or -90
-        end
+        if mode:find('spin',1,true) then return ((now-t0)*180)%360 end
+        if mode:find('jitter',1,true) then return math.floor(now*8)%2==0 and 90 or -90 end
+        if mode:find('random',1,true) then return math.random(-180,180) end
+        if mode:find('back',1,true) or mode:find('180',1,true) then return 180 end
         if mode:find('left',1,true) then return -90 end
         if mode:find('right',1,true) then return 90 end
-        if mode:find('back',1,true) or mode:find('180',1,true) then return 180 end
         if mode:find('up',1,true) then return -80 end
         if mode:find('down',1,true) then return 80 end
+        if pitch and mode:find('zero',1,true) then return 0 end
         return 0
     end
-    local function rotate(joint,offset)
-        if not joint then return end
-        if not baseline[joint] then baseline[joint]=joint.C0 end
-        joint.C0=baseline[joint]*offset
-    end
-    env.__MOD_V113_ANTI_VISUALIZE_SET=function(on)
-        requested=on==true
-        if not requested then reset() end
-    end
-    local function update()
-        local toggle=getItem('anti_aim_visualize',false)
-        local enabled=(toggle and toggle.Value==true) or (not toggle and requested)
-        if not enabled or getValue('anti_aim_enabled',false,false)~=true then
-            if next(baseline) then reset() end
-            return
+    local function restore()
+        for joint,initial in pairs(base) do
+            if joint.Parent then pcall(function() joint.C0=initial end) end
+            base[joint]=nil
+            applied[joint]=nil
         end
-        local character=player and player.Character
-        local humanoid=character and character:FindFirstChildOfClass('Humanoid')
-        if not (character and humanoid and humanoid.Health>0) then
-            if next(baseline) then reset() end
-            return
-        end
-        if currentCharacter~=character then reset();currentCharacter=character end
-        local root,waist,neck=locate(character)
-        local yawMode=getValue('anti_aim_yaw',true,'backwards')
-        local pitchMode=getValue('anti_aim_pitch',true,'none')
-        local now=os.clock()
-        local yaw=math.rad(angle(yawMode,getValue('anti_aim_custom_yaw',true,0),'yaw',now))
-        local pitch=math.rad(math.clamp(angle(pitchMode,getValue('anti_aim_custom_pitch',true,0),'pitch',now),-85,85))
-        -- Local body pose only: do not rotate HumanoidRootPart, camera, or movement vector.
-        if root then rotate(root,CFrame.Angles(0,yaw,0)) end
-        if waist then rotate(waist,CFrame.Angles(pitch*.35,yaw*.25,0)) end
-        if neck then rotate(neck,CFrame.Angles(pitch*.65,0,0)) end
-    end
-    -- v125: First-person viewmodels are camera-owned and do not use the character
-    -- RootJoint/Waist. Apply a separate visual-only transform after camera updates.
-    local viewState=setmetatable({}, {__mode='k'})
-    local function isCameraViewModel(model)
-        if not model:IsA('Model') then return false end
-        local name=model.Name:lower()
-        return name:find('viewmodel',1,true)~=nil
-            or name:find('view model',1,true)~=nil
-            or name:find('arms',1,true)~=nil
-            or name=='weaponmodel'
-    end
-    local function viewmodels(camera)
-        local result={}
-        if not camera then return result end
-        for _,child in ipairs(camera:GetChildren()) do
-            if isCameraViewModel(child) then
-                result[#result+1]=child
-            elseif child:IsA('Folder') and (child.Name:lower():find('viewmodel',1,true) or child.Name:lower():find('weapon',1,true)) then
-                for _,model in ipairs(child:GetChildren()) do
-                    if model:IsA('Model') then result[#result+1]=model end
-                end
-            end
-        end
-        return result
-    end
-    local function restoreViewmodels()
-        for model,data in pairs(viewState) do
+        for model,previous in pairs(renderedModels) do
             if model.Parent then
                 pcall(function()
-                    -- Undo only if the model still has our last pose.
-                    local pivot=model:GetPivot()
-                    if (pivot.Position-data.applied.Position).Magnitude<0.15 then
-                        model:PivotTo(data.source)
+                    if (model:GetPivot().Position-previous.applied.Position).Magnitude<0.2 then
+                        model:PivotTo(previous.original)
                     end
                 end)
             end
-            viewState[model]=nil
+            renderedModels[model]=nil
         end
     end
-    local function updateFirstPerson()
-        local on=getValue('anti_aim_enabled',false,false)==true
-            and getValue('anti_aim_visualize',false,false)==true
-        local camera=workspace.CurrentCamera
-        local char=player and player.Character
-        local hum=char and char:FindFirstChildOfClass('Humanoid')
-        if not on or not camera or not hum or hum.Health<=0 then
-            if next(viewState) then restoreViewmodels() end
-            return
+    env.__MOD_V113_ANTI_VISUALIZE_SET=function(on)
+        manual=on==true
+        if not manual then restore() end
+    end
+    local function motor(part,name)
+        local found=part and part:FindFirstChild(name)
+        return found and found:IsA('Motor6D') and found or nil
+    end
+    local function body(character,yaw,pitch)
+        local root=character:FindFirstChild('HumanoidRootPart')
+        local lower=character:FindFirstChild('LowerTorso')
+        local upper=character:FindFirstChild('UpperTorso')
+        local torso=character:FindFirstChild('Torso')
+        local rootJoint=motor(root,'RootJoint') or motor(lower,'Root')
+        local waist=motor(upper,'Waist')
+        local neck=motor(upper,'Neck') or motor(torso,'Neck')
+        local offsets={}
+        if rootJoint then offsets[rootJoint]=CFrame.Angles(0,yaw,0) end
+        if waist then offsets[waist]=CFrame.Angles(pitch*.45,yaw*.25,0) end
+        if neck then offsets[neck]=CFrame.Angles(pitch*.55,0,0) end
+        -- Other scripts may replace a motor; restore any stale motor that is no longer used.
+        for joint,initial in pairs(base) do
+            if offsets[joint]==nil then
+                if joint.Parent then pcall(function() joint.C0=initial end) end
+                base[joint]=nil
+                applied[joint]=nil
+            end
         end
-        local now=os.clock()
-        local yawMode=getValue('anti_aim_yaw',true,'backwards')
-        local pitchMode=getValue('anti_aim_pitch',true,'none')
-        local yaw=math.rad(angle(yawMode,getValue('anti_aim_custom_yaw',true,0),'yaw',now))
-        local pitch=math.rad(math.clamp(angle(pitchMode,getValue('anti_aim_custom_pitch',true,0),'pitch',now),-85,85))
-        local adjustment=camera.CFrame*CFrame.Angles(pitch,yaw,0)*camera.CFrame:Inverse()
+        for joint,offset in pairs(offsets) do
+            local current=joint.C0
+            if not base[joint] then base[joint]=current end
+            -- Retain any new game-side joint baseline but avoid accumulating our own rotation.
+            if applied[joint] and current~=applied[joint] then base[joint]=current end
+            local target=base[joint]*offset
+            joint.C0=target
+            applied[joint]=target
+        end
+    end
+    local function viewmodels(camera,yaw,pitch)
+        -- Use the real camera subtree, not just models named 'ViewModel'.
+        -- Some builds put weapon arms inside a Folder with a different name.
         local seen={}
-        for _,model in ipairs(viewmodels(camera)) do
-            seen[model]=true
+        for _,obj in ipairs(camera:GetChildren()) do
+            if obj:IsA('Model') and (obj.Name:lower():find('arm',1,true)
+                or obj.Name:lower():find('weapon',1,true)
+                or obj.Name:lower():find('view',1,true)) then
+                seen[obj]=true
+            elseif obj:IsA('Folder') then
+                for _,model in ipairs(obj:GetChildren()) do
+                    if model:IsA('Model') and (model.Name:lower():find('arm',1,true)
+                        or model.Name:lower():find('weapon',1,true)
+                        or model.Name:lower():find('view',1,true)) then seen[model]=true end
+                end
+            end
+        end
+        local transform=camera.CFrame*CFrame.Angles(pitch,yaw,0)*camera.CFrame:Inverse()
+        for model in pairs(seen) do
             local ok,pivot=pcall(function() return model:GetPivot() end)
             if ok then
-                local last=viewState[model]
-                local source=pivot
-                if last and (pivot.Position-last.applied.Position).Magnitude<0.15 then
-                    -- The game did not rewrite the model this frame; don't accumulate rotation.
-                    source=last.source
+                local prev=renderedModels[model]
+                local original=pivot
+                if prev and (pivot.Position-prev.applied.Position).Magnitude<0.2 then original=prev.original end
+                local target=transform*original
+                if pcall(function() model:PivotTo(target) end) then
+                    renderedModels[model]={original=original,applied=target}
                 end
-                local target=adjustment*source
-                local success=pcall(function() model:PivotTo(target) end)
-                if success then viewState[model]={source=source,applied=target} end
             end
         end
-        for model in pairs(viewState) do
-            if not seen[model] then viewState[model]=nil end
+        for model,previous in pairs(renderedModels) do
+            if not seen[model] then renderedModels[model]=nil end
         end
     end
-    -- Camera-owned render models need a later priority than the character pose.
-    local renderName='MOD_V125_ANTI_AIM_VISUAL_'..tostring(player and player.UserId or 0)
-    pcall(function() runService:UnbindFromRenderStep(renderName) end)
-    runService:BindToRenderStep(renderName,Enum.RenderPriority.Camera.Value+2,function()
-        if alive then
-            local ok,err=pcall(updateFirstPerson)
-            if not ok and not env.__MOD_V125_VIS_WARNED then
-                env.__MOD_V125_VIS_WARNED=true
-                warn('[Anti Aim First Person] '..tostring(err))
-            end
+    local function update()
+        if not enabled() then
+            if next(base) or next(renderedModels) then restore() end
+            return
         end
-    end)
-    -- Changes to C0 persist through Animator's normal Transform updates.
-    -- Run after character animation updates, including in the lobby/third-person.
-    local bodyRenderName='MOD_V125_ANTI_AIM_BODY_'..tostring(player and player.UserId or 0)
-    pcall(function() runService:UnbindFromRenderStep(bodyRenderName) end)
-    runService:BindToRenderStep(bodyRenderName,Enum.RenderPriority.Last.Value+1,function()
-        if not alive then return end
+        local character=me and me.Character
+        local hum=character and character:FindFirstChildOfClass('Humanoid')
+        local camera=workspace.CurrentCamera
+        if not character or not hum or hum.Health<=0 then
+            if next(base) then restore() end
+            return
+        end
+        if previousCharacter~=character then restore(); previousCharacter=character end
+        local now=os.clock()
+        local yaw=math.rad(angle(value('anti_aim_yaw',true,'backwards'),value('anti_aim_custom_yaw',true,0),now,false))
+        local pitch=math.rad(math.clamp(angle(value('anti_aim_pitch',true,'none'),value('anti_aim_custom_pitch',true,0),now,true),-85,85))
+        body(character,yaw,pitch)
+        if camera then viewmodels(camera,yaw,pitch) end
+    end
+    local renderName='MOD_V128_ANTI_AIM_VISUAL_'..tostring(me and me.UserId or 0)
+    run:UnbindFromRenderStep(renderName)
+    run:BindToRenderStep(renderName,Enum.RenderPriority.Last.Value+10,function()
+        if not active then return end
         local ok,err=pcall(update)
-        if not ok and not env.__MOD_V115_ANTI_VIS_WARNED then
-            env.__MOD_V115_ANTI_VIS_WARNED=true
-            warn('[Anti Aim Visualize] '..tostring(err))
+        if not ok and not env.__MOD_V128_VIS_WARNED then
+            env.__MOD_V128_VIS_WARNED=true
+            warn('[Anti Aim Visualize v128] '..tostring(err))
         end
     end)
     local library=rawget(env,'Library')
     if type(library)=='table' and typeof(library.ScreenGui)=='Instance' then
         library.ScreenGui.Destroying:Connect(function()
-            alive=false
-            pcall(function() runService:UnbindFromRenderStep(bodyRenderName) end)
-            pcall(function() runService:UnbindFromRenderStep(renderName) end)
-            restoreViewmodels()
-            reset()
+            active=false
+            run:UnbindFromRenderStep(renderName)
+            restore()
             env.__MOD_V113_ANTI_VISUALIZE_SET=nil
         end)
     end
 end
-
 
 -- v123: Rage TP Setting. Normal leaves the VM's original position logic untouched.
 -- Back/Glue change the desired local root position, using enemy orientation, never camera orientation.
