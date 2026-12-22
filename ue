@@ -5404,9 +5404,16 @@ function Native.tab(captures)
         end
         -- v66: restore the *controls* that config already knows. Do not recreate the
         -- native Auto Loadout toggle or the obsolete v51 automation proxy.
+        -- v134: UI may be called by VM callbacks running without Plugin capability.
+        -- Cache the page identity after a successful access, instead of letting
+        -- a transient protected Instance read kill the entire UI builder.
+        local __modV134IsMiscCache=nil
         local function __modV66Misc()
-            local pageName=tostring(capture07.Text or ''):lower()
-            return pageName=='misc' or pageName=='miscellaneous'
+            if __modV134IsMiscCache~=nil then return __modV134IsMiscCache end
+            local ok,pageName=pcall(function() return tostring(capture07.Text or ''):lower() end)
+            if not ok then return false end
+            __modV134IsMiscCache=(pageName=='misc' or pageName=='miscellaneous')
+            return __modV134IsMiscCache
         end
         local function __modV66Registry(option)
             return option and (capture01.Options or {}) or (capture01.Toggles or {})
@@ -5653,7 +5660,11 @@ function Native.tab(captures)
                     end
                 end
                 task.delay(1.25,function()
-                    if not panel.Container or not panel.Container.Parent then return end
+                    local runOk,runErr=pcall(function()
+                    local accessible,alive=pcall(function()
+                        return panel.Container and panel.Container.Parent~=nil
+                    end)
+                    if not accessible or not alive then return end
                     local function ensureToggle(id,label)
                         if not found[id] then
                             __modV66Bind(panel,id,label,'toggle',nil,false)
@@ -5682,6 +5693,8 @@ function Native.tab(captures)
                         ensureDropdown('autoban_second','second ban',weapons,'Katana')
                     end
                     if type(panel.Resize)=='function' then pcall(panel.Resize,panel) end
+                    end)
+                    if not runOk then warn('[Mod v134 Automation] '..tostring(runErr)) end
                 end)
                 return panel
             end
@@ -5795,11 +5808,24 @@ function Native.tab(captures)
             return __modV113AntiAimGroup(__modV86SkyboxGroup(__modV86AvatarGroup(__modV46ManualRageSelector(__modV19GroupESP(group,value040)),value040)))
         end
         function tab:AddLeftTabbox(value042)
-            local box=tab:AddTabbox({ Name = value042, Side = 1 })
+            local ok,box=pcall(function()
+                return tab:AddTabbox({ Name = value042, Side = 1 })
+            end)
+            if not ok then
+                warn('[Mod v134 UI] AddLeftTabbox: '..tostring(box))
+                return nil
+            end
             return __modV130WrapAutomation(box)
         end
         function tab:AddRightTabbox(value044)
-            return __modV130WrapAutomation(tab:AddTabbox({ Name = value044, Side = 2 }))
+            local ok,box=pcall(function()
+                return tab:AddTabbox({ Name = value044, Side = 2 })
+            end)
+            if not ok then
+                warn('[Mod v134 UI] AddRightTabbox: '..tostring(box))
+                return nil
+            end
+            return __modV130WrapAutomation(box)
         end
         function tab:Remove()
             table.clear(tab)
@@ -5842,7 +5868,10 @@ function Native.tab(captures)
                 local ok,err=pcall(function()
                     local box=__modV130AutomationBox
                     if not box then
-                        box=__modV130WrapAutomation(tab:AddTabbox({Name='Automation',Side=2}))
+                        -- v134: Do not synthesize a new tabbox from a deferred VM
+                        -- callback. It could run without Instance capability and
+                        -- produce duplicate/half-built Automation sections.
+                        return
                     end
                     if not box or box.__v131Reconciled then return end
                     box.__v131Reconciled=true
