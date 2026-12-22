@@ -5763,235 +5763,1866 @@ function Native.tab(captures)
         local function __modV130ExpandLoadout(group,name)
             return group
         end
-        -- v141: insert v2 into native Ragebot/Counter/Priority Tabbox.
-        -- Rage v2 remains the v138 adaptation, not exact Anal.kill source.
-        local __v138Attached=false
-        local __v138State={Enabled=false,Mode='Original Rage',Target=nil,Generation=0,AttackTime=.12,MaximumRange=500,VoidSpam=false,Busy=false,LastAttack=0}
-        local __v138Modes={'Original Rage','Illusionary Rage','Elisium Rage','SwiftNoob Rage','Kiciahook Rage','Nemesis Rage','Sleepy Rage'}
-        local __v138Players=game:GetService('Players')
-        local __v138RunService=game:GetService('RunService')
-        local __v138Replicated=game:GetService('ReplicatedStorage')
-        local __v138LP=__v138Players.LocalPlayer
-        local __v138Fighter=nil
-        local __v138Enums=nil
-        local __v138Utility=nil
-        local __v138Remote=nil
-        local __v138Connection=nil
-        local __v138VisualConnection=nil
-        local __v138OriginalPose=nil
-        local __v138OriginalRoot=nil
-        local __v138CurrentPose=nil
-        local __v138LastError=0
-        local function __v138Resolve()
-            local scripts=__v138LP and __v138LP:FindFirstChild('PlayerScripts')
-            local controllers=scripts and scripts:FindFirstChild('Controllers')
-            local modules=__v138Replicated:FindFirstChild('Modules')
-            local function obtain(parent,name)
-                local instance=parent and parent:FindFirstChild(name)
-                if not instance then return nil end
-                local ok,result=pcall(require,instance)
-                return ok and result or nil
-            end
-            __v138Fighter=__v138Fighter or obtain(controllers,'FighterController')
-            __v138Enums=__v138Enums or obtain(modules,'EnumLibrary')
-            __v138Utility=__v138Utility or obtain(modules,'Utility')
-            local remotes=__v138Replicated:FindFirstChild('Remotes')
-            local replication=remotes and remotes:FindFirstChild('Replication')
-            local fighter=replication and replication:FindFirstChild('Fighter')
-            __v138Remote=fighter and fighter:FindFirstChild('UseItem')
-            if __v138Enums then pcall(function() __v138Enums:WaitForEnumBuilder() end) end
-            return __v138Fighter and __v138Enums and __v138Utility and __v138Remote
-        end
-        local function __v138Attackable(player)
-            if not player or player==__v138LP or player.Parent~=__v138Players then return false end
-            local character=player.Character
-            local hum=character and character:FindFirstChildOfClass('Humanoid')
-            local root=character and character:FindFirstChild('HumanoidRootPart')
-            if not hum or not root or hum.Health<=0 or not character:IsDescendantOf(workspace) then return false end
-            if character:FindFirstChildOfClass('ForceField') then return false end
-            local a,b=__v138LP:GetAttribute('TeamID'),player:GetAttribute('TeamID')
-            return a==nil or b==nil or a~=b
-        end
-        local function __v138Target(origin)
-            local best,bestScore=nil,math.huge
-            local camera=workspace.CurrentCamera
-            for _,player in ipairs(__v138Players:GetPlayers()) do
-                if __v138Attackable(player) then
-                    local c=player.Character
-                    local hit=c:FindFirstChild('HitboxHead') or c:FindFirstChild('Head') or c:FindFirstChild('HumanoidRootPart')
-                    local root=c:FindFirstChild('HumanoidRootPart')
-                    if hit and root then
-                        local d=(origin.Position-root.Position).Magnitude
-                        if d<=__v138State.MaximumRange then
-                            local score=d
-                            if (__v138State.Mode=='Illusionary Rage' or __v138State.Mode=='SwiftNoob Rage') and camera then
-                                local projected,visible=camera:WorldToViewportPoint(hit.Position)
-                                if visible then
-                                    local center=camera.ViewportSize/2
-                                    score=(Vector2.new(projected.X,projected.Y)-center).Magnitude
-                                else score=math.huge end
-                            end
-                            if score<bestScore then bestScore=score;best=player end
-                        end
-                    end
-                end
-            end
-            return best
-        end
-        local function __v138IsMelee(item)
-            local name=tostring(item and item.Name or ''):lower()
-            local slot=item and (item.Index or item.Slot)
-            return slot==3 or name:find('knife',1,true)~=nil or name:find('katana',1,true)~=nil
-                or name:find('dagger',1,true)~=nil or name:find('sword',1,true)~=nil
-                or name:find('fists',1,true)~=nil or name:find('scythe',1,true)~=nil
-                or name:find('maul',1,true)~=nil or name:find('spear',1,true)~=nil
-        end
-        local function __v138Restore()
-            if __v138OriginalRoot and __v138OriginalRoot.Parent and __v138OriginalPose then
-                pcall(function() __v138OriginalRoot.CFrame=__v138OriginalPose end)
-            end
-            __v138OriginalPose=nil;__v138OriginalRoot=nil;__v138CurrentPose=nil
-        end
-        local function __v138Fire(target,position,item,isKnife)
-            if not (__v138Remote and __v138Utility and __v138Enums and item and target and target.Character) then return end
-            local character=target.Character
-            local hit=character:FindFirstChild('HitboxHead') or character:FindFirstChild('Head')
-                or character:FindFirstChild('HitboxTorso') or character:FindFirstChild('HumanoidRootPart')
-            local targetRoot=character:FindFirstChild('HumanoidRootPart')
-            if not hit or not targetRoot then return end
-            local objectId=item:Get('ObjectID')
-            if not objectId then return end
-            local aim=hit.Position
-            local direction=aim-position
-            if direction.Magnitude<.001 then direction=targetRoot.CFrame.LookVector end
-            local dir=direction.Unit
-            local up=math.abs(dir:Dot(Vector3.yAxis))>.98 and Vector3.xAxis or Vector3.yAxis
-            local cf=CFrame.lookAt(Vector3.zero,dir,up)+position
-            local action=__v138Enums:ToEnum(isKnife and 'StartAiming' or 'StartShooting')
-            local encoded=__v138Utility.EncodeCFrame
-            if type(encoded)~='function' then return end
-            local data={[utf8.char(1)]={
-                [utf8.char(0)]=__v138Utility:EncodeCFrame(cf),
-                [utf8.char(1)]=__v138Utility:EncodeCFrame(cf),
-                [utf8.char(2)]=isKnife and targetRoot or hit,
-                [utf8.char(3)]=__v138Utility:EncodeCFrame(isKnife and CFrame.new() or CFrame.new(.43,.25,.42))
-            }}
-            if isKnife then
-                local ok,anim=pcall(function() return __v138Enums:ToEnum('HeavyAttackAnimation1') end)
-                if not ok then ok,anim=pcall(function() return __v138Enums:ToEnum('HeavyAttack1') end) end
-                if ok and anim then data[utf8.char(2)]=anim end
-            end
-            local getId=type(getthreadidentity)=='function' and getthreadidentity or nil
-            local oldId=nil
-            if getId then pcall(function() oldId=getId() end) end
-            if type(setthreadidentity)=='function' then pcall(setthreadidentity,2) end
-            local ok,errorText=pcall(function() __v138Remote:FireServer(objectId,action,data,nil) end)
-            if oldId~=nil and type(setthreadidentity)=='function' then pcall(setthreadidentity,oldId) end
-            if not ok and os.clock()-__v138LastError>4 then
-                __v138LastError=os.clock();warn('[Rage v2] '..tostring(errorText))
-            end
-        end
-        local function __v138Update()
-            __v138Restore()
-            if not __v138State.Enabled then return end
-            if not __v138Resolve() then return end
-            local fighter=__v138Fighter.LocalFighter
-            local root=fighter and fighter.Entity and fighter.Entity.RootPart
-            local item=fighter and fighter.EquippedItem
-            if not root or not root.Parent or not item then return end
-            local origin=root.CFrame
-            local target=__v138Target(origin)
-            __v138State.Target=target
-            if not target then return end
-            local c=target.Character
-            local tr=c and c:FindFirstChild('HumanoidRootPart')
-            local head=c and (c:FindFirstChild('HitboxHead') or c:FindFirstChild('Head'))
-            if not tr or not head then return end
-            local knife=tostring(item.Name or ''):lower():find('knife',1,true)~=nil
-            local melee=__v138IsMelee(item)
-            local look=tr.CFrame.LookVector
-            local flat=Vector3.new(look.X,0,look.Z)
-            flat=flat.Magnitude>.001 and flat.Unit or Vector3.new(0,0,-1)
-            local pos,pose
-            if knife then
-                pos=tr.Position-flat*3
-                pose=CFrame.lookAt(pos,tr.Position)
-            elseif __v138State.Mode=='Elisium Rage' then
-                pos=head.Position+Vector3.new(0,-3.85,.05)
-                pose=CFrame.lookAt(pos,head.Position)
-            elseif __v138State.Mode=='Sleepy Rage' then
-                pos=(tr.CFrame*CFrame.new(0,-7,-5)).Position
-                pose=CFrame.lookAt(pos,head.Position)
-            elseif __v138State.Mode=='Nemesis Rage' then
-                pos=head.Position+Vector3.new(0,1.2,0)
-                pose=CFrame.lookAt(pos,head.Position)
-            elseif __v138State.Mode=='Kiciahook Rage' then
-                pos=head.Position+Vector3.new(0,-.7,.05)
-                pose=CFrame.lookAt(pos,head.Position)
-            elseif melee then
-                pos=tr.Position-flat*1.5
-                pose=CFrame.lookAt(pos,head.Position)
-            elseif __v138State.Mode=='Illusionary Rage' then
-                pos=head.Position+Vector3.new(0,1.8,0)
-                pose=CFrame.lookAt(pos,head.Position)
-            else
-                pos=head.Position+Vector3.new(0,2.15,0)
-                pose=CFrame.lookAt(pos,head.Position)
-            end
-            -- Position is mirrored only for the simulation frame and restored in RenderStep.
-            __v138OriginalRoot=root;__v138OriginalPose=origin;__v138CurrentPose=pose
-            root.CFrame=pose
-            local now=os.clock()
-            local interval=math.max(.03,tonumber(__v138State.AttackTime) or .12)
-            if knife then interval=math.max(interval,.5) end
-            if now-__v138State.LastAttack>=interval then
-                __v138State.LastAttack=now
-                __v138Fire(target,pos,item,knife)
-            end
-        end
-        local function __v138SetEnabled(value)
-            value=value==true
-            if value==__v138State.Enabled then return end
-            __v138State.Enabled=value
-            __v138State.Generation+=1
-            if __v138Connection then __v138Connection:Disconnect();__v138Connection=nil end
-            if __v138VisualConnection then __v138VisualConnection:Disconnect();__v138VisualConnection=nil end
-            __v138Restore()
-            __v138State.Target=nil
-            if not value then return end
-            -- Mutually exclusive with the original Rage; do not modify its other settings.
+
+        -- v143: Anal.kill source Rage (2026-12-22 upload). The 1,694-line
+        -- attack / evasion / movement implementation below is copied from
+        -- the user-provided source; only the Ragebot container and standalone
+        -- runtime adapter differ, so it can live in the v2 native pane.
+        local __v143Installed=false
+        local __v143RageStop=nil
+        local __v143Runtime={
+            Runtime={State='running'},RuntimeCleanups={},MovementOwner=nil,
+            TPRepRoot={},GodMode={},
+            PlayerCache={Get=function() return game:GetService('Players'):GetPlayers() end},
+            GetDescendantsCached=function(root)
+                local ok,list=pcall(function() return root:GetDescendants() end)
+                return ok and list or {}
+            end,
+            IsCurrent=function() return not capture01.Unloaded end,
+            ExternalFlightActive=function() return false end,
+            InternalFlightActive=function() return false end,
+            FlightActive=function() return false end,
+            RapidFire={IsGun=function(item)
+                local name=tostring(item and item.Name or ''):lower()
+                return not (name:find('knife',1,true) or name:find('fists',1,true) or name:find('katana',1,true))
+            end},
+        }
+        function __v143Runtime.ClaimMovement(id)
+            __v143Runtime.MovementOwner=id
             local native=capture01.Toggles and capture01.Toggles.ragebot_enabled
             if native and native.Value==true and type(native.SetValue)=='function' then
                 pcall(function() native:SetValue(false) end)
             end
-            __v138VisualConnection=__v138RunService.RenderStepped:Connect(__v138Restore)
-            __v138Connection=__v138RunService.Heartbeat:Connect(function()
-                if __v138State.Busy then return end
-                __v138State.Busy=true
-                local ok,errorText=pcall(__v138Update)
-                __v138State.Busy=false
-                if not ok and os.clock()-__v138LastError>4 then
-                    __v138LastError=os.clock();warn('[Rage v2] '..tostring(errorText))
-                end
-            end)
         end
-        local function __v138AttachV2(name, tabbox)
-            if __v138Attached or type(tabbox)~='table' or type(tabbox.AddTab)~='function'
-                or not ({ragebot=true,rage=true,['rage bot']=true})[tostring(name or ''):lower()] then return end
-            __v138Attached=true
-            local ok,errorText=pcall(function()
-                local panel=tabbox:AddTab('v2')
-                panel:AddToggle('mod_v138_rage_enabled',{Text='Rage v2',Default=false,Callback=__v138SetEnabled})
-                panel:AddDropdown('mod_v138_rage_mode',{Text='Rage Mode',Values=__v138Modes,
-                    Default='Original Rage',AllowNull=false,Callback=function(v)
-                        if type(v)=='string' then __v138State.Mode=v end
+        function __v143Runtime.MovementAllowed(id)
+            if capture01.Unloaded then return false end
+            local native=capture01.Toggles and capture01.Toggles.ragebot_enabled
+            if native and native.Value==true then return false end
+            return __v143Runtime.MovementOwner==nil or __v143Runtime.MovementOwner==id
+        end
+        do
+            local records=setmetatable({},{__mode='k'})
+            local api=__v143Runtime.TPRepRoot
+            local function asIdentity(fn)
+                local old=nil
+                if type(getthreadidentity)=='function' then pcall(function() old=getthreadidentity() end) end
+                if type(setthreadidentity)=='function' then pcall(setthreadidentity,8) end
+                local ok,ret=pcall(fn)
+                if old~=nil and type(setthreadidentity)=='function' then pcall(setthreadidentity,old) end
+                return ok and ret~=false
+            end
+            function api.Clear(root)
+                local rec=root and records[root]
+                if not rec then return end
+                records[root]=nil
+                if root.Parent and type(sethiddenproperty)=='function' then
+                    asIdentity(function() return sethiddenproperty(root,rec.Property,rec.Old) end)
+                end
+            end
+            function api.Set(root,part)
+                if not root or not part or not root.Parent or not part.Parent or type(sethiddenproperty)~='function' then return false end
+                local rec=records[root]
+                if rec and rec.Part==part then return true end
+                if rec then api.Clear(root) end
+                local old=nil
+                if type(gethiddenproperty)=='function' then pcall(function() old=gethiddenproperty(root,'PhysicsRepRootPart') end) end
+                if not asIdentity(function() return sethiddenproperty(root,'PhysicsRepRootPart',part) end) then return false end
+                records[root]={Part=part,Property='PhysicsRepRootPart',Old=old}
+                return true
+            end
+        end
+        local __v143Rng=Random.new()
+        __v143Runtime.GodMode.RandomXYZ=function(cf)
+            local d=555555555555555
+            return CFrame.new(cf.Position+Vector3.new(d*__v143Rng:NextInteger(-1,1),d,d*__v143Rng:NextInteger(-1,1)))
+        end
+        local function __v143InstallAnal(panel)
+            if __v143Installed or type(panel)~='table' then return end
+            __v143Installed=true
+            local __analPanel=panel
+            -- The VM tab API has no native Obsidian dependency boxes.
+            -- Forward their controls into the original v2 panel so every
+            -- setting remains functional instead of failing during init.
+            if type(panel.AddDependencyBox)~='function' then
+                panel.AddDependencyBox=function(host)
+                    local proxy={SetupDependencies=function() end}
+                    return setmetatable(proxy,{__index=function(_,key)
+                        local method=host[key]
+                        if type(method)=='function' then
+                            return function(_,...) return method(host,...) end
+                        end
+                        return method
                     end})
-                panel:AddSlider('mod_v138_rage_attack_time',{Text='Attack Time',Default=.12,Min=.03,Max=2,Rounding=2,
-                    Callback=function(v) __v138State.AttackTime=tonumber(v) or .12 end})
-                panel:AddSlider('mod_v138_rage_range',{Text='Target Range',Default=500,Min=20,Max=1500,Rounding=0,
-                    Callback=function(v) __v138State.MaximumRange=tonumber(v) or 500 end})
+                end
+            end
+            local Library=capture01
+            local __ookiiTamatamaState=__v143Runtime
+            local ok,err=pcall(function()
+                do
+                (function()
+                local Players=game:GetService('Players')
+                local RunService=game:GetService('RunService')
+                local HttpService=game:GetService('HttpService')
+                local ReplicatedStorage=game:GetService('ReplicatedStorage')
+                local LP=Players.LocalPlayer
+                local ID='OokiiRageV2Enabled'
+                local Profiles={}
+                local ModeKeys={'Original Rage','Illusionary Rage','Elisium Rage','SwiftNoob Rage','Kiciahook Rage','Nemesis Rage','Sleepy Rage'}
+                local defaults={ShotMode=false,Runner=false,RiotShield=false,VoidSpamEnabled=false,AttackTime=.1,VoidSpamTime=.25,CharacterOrigin=false,BaseRadius=100,RandomRange=.5,TranslocateOffset=-5,FOVRadius=120,MaxDistance=500,WallCheck=true,ShootDelay=.15,EvasionMode='God Mode',UndergroundDepth=10,NemesisStrength=32,NemesisHitDelay=.05,NemesisAttackMode='Gun',NemesisPreferred='Primary',SleepyAttackMode='Gun',SleepyPreferred='Primary',SleepyOffsetX=0,SleepyOffsetY=-7,SleepyOffsetZ=-5}
+                for _,mode in ipairs(ModeKeys) do Profiles[mode]=table.clone(defaults) end
+                Profiles['Original Rage'].EvasionMode='God Mode'
+                Profiles['Illusionary Rage'].AttackTime=.5;Profiles['Illusionary Rage'].VoidSpamTime=.5
+                Profiles['Elisium Rage'].AttackTime=.01;Profiles['Elisium Rage'].VoidSpamTime=.69
+                Profiles['SwiftNoob Rage'].AttackTime=1;Profiles['SwiftNoob Rage'].VoidSpamTime=1
+                Profiles['Illusionary Rage'].EvasionMode='Illusionary Void (fallback)'
+                Profiles['Elisium Rage'].EvasionMode='void'
+                Profiles['SwiftNoob Rage'].EvasionMode='SwiftNoob Void'
+                Profiles['Kiciahook Rage'].EvasionMode='Random'
+                Profiles['Nemesis Rage'].EvasionMode='Nemesis Void';Profiles['Nemesis Rage'].VoidSpamTime=.08;Profiles['Nemesis Rage'].AttackTime=.1
+                Profiles['Sleepy Rage'].EvasionMode='Aggressive';Profiles['Sleepy Rage'].VoidSpamEnabled=true;Profiles['Sleepy Rage'].VoidSpamTime=.25;Profiles['Sleepy Rage'].AttackTime=.05
+                local CFG={Mode='Original Rage',RagebotEnabled=false}
+                -- v144: v2 attack mode is independent from the seven Rage implementations.
+                local __v144AttackMode='None' -- None, Primary, Secondary, Melee, All
+                setmetatable(CFG,{__index=function(t,k) return Profiles[rawget(t,'Mode')][k] end,__newindex=function(t,k,v)
+                if defaults[k]~=nil then Profiles[rawget(t,'Mode')][k]=v else rawset(t,k,v) end
+                end})
+                local S={Generation=0,Phase='attack',PhaseStart=0,ReloadEnd={},LastFire=0,LastSend=0,AttackHoldUntil=0,PosSetAt=0,PosSetFrame=false,WasBlocked=false,LastWasKnife=false}
+                local FC,Enums,Utility,CameraRemote,UseRemote
+                local ARM_NAMES={RightShoulder=true,LeftShoulder=true,['Right Shoulder']=true,['Left Shoulder']=true,['Right Arm']=true,['Left Arm']=true,RightUpperArm=true,LeftUpperArm=true,RightElbow=true,LeftElbow=true,RightWrist=true,LeftWrist=true}
+                local function safeRequire(parent,name)
+                local mod=parent and parent:FindFirstChild(name)
+                if not mod then return nil end
+                local ok,v=pcall(require,mod)
+                if ok then return v end
+                end
+                local function resolve()
+                local ps=LP:FindFirstChild('PlayerScripts')
+                local m=ReplicatedStorage:FindFirstChild('Modules')
+                FC=FC or safeRequire(ps and ps:FindFirstChild('Controllers'),'FighterController')
+                if not Enums then
+                Enums=safeRequire(m,'EnumLibrary')
+                if Enums then pcall(function() Enums:WaitForEnumBuilder() end) end
+                end
+                Utility=Utility or safeRequire(m,'Utility')
+                local r=ReplicatedStorage:FindFirstChild('Remotes')
+                r=r and r:FindFirstChild('Replication');r=r and r:FindFirstChild('Fighter')
+                UseRemote=r and r:FindFirstChild('UseItem');CameraRemote=r and r:FindFirstChild('UpdateCameraRotation')
+                return FC and Enums and Utility and UseRemote
+                end
+                local function withIdentity(id,fn)
+                local ok,old=pcall(function() return getthreadidentity() end)
+                if not ok then return pcall(fn) end
+                pcall(setthreadidentity,id)
+                local success,v=pcall(fn)
+                pcall(setthreadidentity,old)
+                return success,v
+                end
+                local function setRepRoot(root,part)
+                if S.RepRoot and (S.RepRoot~=root or S.RepPart~=part) then
+                __ookiiTamatamaState.TPRepRoot.Clear(S.RepRoot)
+                S.RepRoot=nil;S.RepPart=nil
+                end
+                if root and part and __ookiiTamatamaState.TPRepRoot.Set(root,part) then
+                S.RepRoot=root;S.RepPart=part
+                end
+                end
+                local function infiniteJumpWindow(root)
+                local toggle=Library.Toggles and Library.Toggles.OokiiPlayerInfiniteJump
+                return toggle and toggle.Value==true and S.JumpRoot==root and os.clock()<(S.JumpUntil or 0)
+                end
+                local function positiveJumpY(root)
+                if not infiniteJumpWindow(root) then return nil end
+                local y=root.AssemblyLinearVelocity.Y
+                if y>0 and y<=250 then return y end
+                return nil
+                end
+                local function keepJumpY(root,y)
+                if not y or not infiniteJumpWindow(root) then return end
+                local velocity=root.AssemblyLinearVelocity
+                if velocity.Y<y then root.AssemblyLinearVelocity=Vector3.new(velocity.X,y,velocity.Z) end
+                end
+                local PositionSpoofer={};PositionSpoofer.__index=PositionSpoofer
+                function PositionSpoofer.new(root)
+                local self=setmetatable({rootPart=root,id=HttpService:GenerateGUID(false)},PositionSpoofer)
+                RunService:BindToRenderStep(self.id,Enum.RenderPriority.First.Value,function()
+                self:Restore()
+                end)
+                return self
+                end
+                function PositionSpoofer:Restore()
+                local old,applied,jumpY=self.oldPos,self.appliedPose,self.jumpY
+                self.oldPos=nil;self.appliedPose=nil;self.jumpY=nil
+                if not old or not self.rootPart.Parent then return end
+                local root=self.rootPart
+                local currentY=positiveJumpY(root)
+                if currentY then jumpY=math.max(jumpY or 0,currentY) end
+                if applied and __ookiiTamatamaState.ExternalFlightActive(root) then
+                local current=root.CFrame
+                local delta=current.Position-applied.Position
+                local distance=delta.Magnitude
+                if distance<=math.clamp(root.AssemblyLinearVelocity.Magnitude*.1+2,2,50) then
+                old=old+delta
+                elseif (current.Position-old.Position).Magnitude<=50 then
+                old=current
+                end
+                end
+                root.CFrame=old
+                keepJumpY(root,jumpY)
+                if __ookiiTamatamaState.InternalFlightActive(root) then
+                local resume=__ookiiTamatamaState.ResumeFlightAfterRagePose
+                if resume then pcall(resume,root) end
+                end
+                end
+                function PositionSpoofer:SetServer(cf) self.pos=cf end
+                function PositionSpoofer:Beat()
+                if self.pos and self.rootPart.Parent then
+                self.oldPos=self.oldPos or self.rootPart.CFrame
+                local jumpY=positiveJumpY(self.rootPart)
+                local pose=self.pos
+                local spin=__ookiiTamatamaState.PlayerSpinRotation
+                if spin then pose=spin(self.rootPart,pose,true) end
+                self.rootPart.CFrame=pose
+                self.appliedPose=pose
+                if jumpY then
+                self.jumpY=jumpY
+                keepJumpY(self.rootPart,jumpY)
+                else
+                self.jumpY=nil
+                end
+                end
+                end
+                function PositionSpoofer:Destroy()
+                pcall(function() RunService:UnbindFromRenderStep(self.id) end)
+                self:Restore();self.pos=nil
+                end
+                local function getSlot(item)
+                if not item then return nil end
+                local slot=item.Index
+                if type(slot)~='number' then pcall(function() slot=item:Get('Slot') end) end
+                if type(slot)~='number' then slot=item.Slot end
+                if type(slot)~='number' and item.Info then slot=item.Info.Slot end
+                return slot
+                end
+                local function nameHas(item,...)
+                local name=tostring(item and item.Name or ''):lower()
+                for _,s in ipairs({...}) do if name:find(s,1,true) then return true end end
+                return false
+                end
+                local function isChainsaw(item)
+                return nameHas(item,'chainsaw','chain saw')
+                end
+                local function isMelee(item)
+                if not item then return false end
+                local info=item.Info
+                return tostring(info and (info.Class or info.Type or info.Category) or ''):lower()=='melee' or getSlot(item)==3 or nameHas(item,'knife','sword','axe','scythe','hammer','mace','katana','daggers','spear','maul','bat','fists','fist','chainsaw','chain saw','riot shield','riotshield')
+                end
+                local function isUtility(item)
+                if not item then return false end
+                if getSlot(item)==4 then return true end
+                local function matches(v)
+                if typeof(v)=='EnumItem' then v=v.Name end
+                if type(v)=='number' then return v==4 end
+                if type(v)~='string' then return false end
+                v=v:lower():gsub('[^%w]','')
+                return v=='4' or v=='slot4' or v=='utility' or v=='utilities' or v=='utilityweapon' or v=='utilityitem' or v=='gear' or v=='equipment' or v=='throwable' or v=='tool'
+                end
+                local function field(obj,key)
+                if obj==nil then return nil end
+                local ok,v=pcall(function() return obj[key] end)
+                if ok then return v end
+                end
+                local info,data=field(item,'Info'),field(item,'Data') or field(item,'_data')
+                for _,key in ipairs({'Slot','WeaponSlot','SlotName','Class','Category','Type','ItemClass'}) do
+                if matches(field(item,key)) or matches(field(info,key)) or matches(field(data,key)) then return true end
+                local getter=field(item,'Get')
+                if type(getter)=='function' then
+                local ok,v=pcall(getter,item,key)
+                if ok and matches(v) then return true end
+                end
+                end
+                local name=tostring(field(item,'Name') or field(info,'Name') or ''):lower():gsub('[^%w]','')
+                return name=='medikit' or name=='medkit' or name=='medicalkit' or name=='grenade' or name=='flashbang' or name=='smokegrenade' or name=='molotov' or name=='satchel' or name=='tripmine' or name=='subspacetripmine' or name=='warhorn' or name=='energydrink' or name=='jumppad' or name=='freezeray'
+                end
+                local function clearPhaseAmmo()
+                S.PhaseAmmo=nil;S.PhaseShots=0;S.PhaseRequired=nil;S.PhaseLastShot=nil;S.PhaseFirstRequest=nil;S.PhaseAnyRequest=nil;S.PhaseSettling=false;S.PhaseAwaitingSecond=false
+                S.ShortyRequestHoldUntil=nil;S.ShortyConfirmedHoldUntil=nil
+                end
+                local function resetVoidPhase()
+                S.EvasionPoint=nil;S.EvasionPhase=nil;S.EvasionRetry=nil
+                S.Phase='attack';S.PhaseStart=os.clock();S.PhaseItem=nil;S.PhaseTarget=nil;S.PhaseMinimum=nil
+                clearPhaseAmmo()
+                end
+                local function phaseAmmo(item)
+                if type(item)~='table' then return nil end
+                local inner=rawget(item,'Inner');if type(inner)~='table' then inner=item end
+                local data=rawget(item,'_data')
+                if type(data)~='table' then data=rawget(inner,'_data') or inner.Data end
+                local ok,value=pcall(function() return item:Get('Ammo') end)
+                if not ok or type(value)~='number' then value=type(data)=='table' and data.Ammo or nil end
+                if type(value)~='number' and inner~=item then
+                local good,v=pcall(function() return inner:Get('Ammo') end)
+                if good then value=v end
+                end
+                if type(value)~='number' then
+                local itemData=item.Data
+                if type(itemData)=='table' then value=itemData.Ammo end
+                end
+                if type(value)=='number' and value==value and value>=0 and value<math.huge then return value end
+                end
+                local function slowGunAttackWindow(item)
+                if not item or isMelee(item) or isUtility(item) or nameHas(item,'bow') then return nil end
+                local info=item.Info
+                if type(info)~='table' then return nameHas(item,'shorty') and 1.65 or nil end
+                local cooldown=0
+                for _,key in ipairs({'ShootCooldown','ShootBurstCooldown','QuickShotCooldown'}) do
+                local value=tonumber(info[key])
+                if value and value==value and value>0 and value<math.huge then cooldown=math.max(cooldown,value) end
+                end
+                local shorty=nameHas(item,'shorty')
+                local spam=info.InputSpammingEnabled
+                local flag=type(spam)=='table' and spam.StartShooting or nil
+                local semi=flag==true or (type(flag)=='number' and flag>0)
+                if not shorty and not semi and cooldown<.15 then return nil end
+                if shorty then cooldown=math.max(cooldown,.65) end
+                if cooldown<=.001 then return nil end
+                local ping=.05;pcall(function() ping=LP:GetNetworkPing() end)
+                return math.clamp(cooldown*2+.15+math.clamp(ping*2,0,.35),.25,5)
+                end
+                local function updateVoidPhase(now,item,target)
+                if not CFG.VoidSpamEnabled then
+                S.Phase='attack';S.PhaseItem=nil;S.PhaseTarget=nil;S.PhaseMinimum=nil;clearPhaseAmmo();return
+                end
+                if S.Phase=='attack' then
+                if S.ApproachUntil and now<S.ApproachUntil then return end
+                if S.PhaseItem~=item or S.PhaseTarget~=target then
+                S.PhaseItem=item;S.PhaseTarget=target;clearPhaseAmmo()
+                S.PhaseMinimum=target and slowGunAttackWindow(item) or nil
+                if S.PhaseMinimum then
+                S.PhaseStart=now
+                S.PhaseAmmo=phaseAmmo(item)
+                if S.PhaseAmmo and S.PhaseAmmo>0 then
+                S.PhaseRequired=math.min(2,S.PhaseAmmo)
+                end
+                end
+                end
+                if S.ReacquireHoldUntil and now<S.ReacquireHoldUntil then return end
+                if S.PhaseMinimum then
+                local ammo=phaseAmmo(item)
+                local previous=S.PhaseAmmo
+                if ammo~=nil then
+                if previous~=nil and ammo<previous then
+                S.PhaseShots=(S.PhaseShots or 0)+(previous-ammo);S.PhaseLastShot=now
+                if nameHas(item,'shorty') and (S.PhaseShots or 0)<(S.PhaseRequired or 2) then
+                local ping=.05;pcall(function() ping=LP:GetNetworkPing() end)
+                ping=type(ping)=='number' and ping==ping and math.clamp(ping,0,.35) or .05
+                S.ShortyRequestHoldUntil=math.max(S.ShortyRequestHoldUntil or 0,now+math.clamp(.18+ping*2,.22,.65))
+                end
+                elseif previous~=nil and ammo>previous and (S.PhaseShots or 0)==0 then
+                S.PhaseRequired=math.min(2,ammo)
+                end
+                if not S.PhaseRequired and ammo>0 then S.PhaseRequired=math.min(2,ammo) end
+                S.PhaseAmmo=ammo
+                end
+                local ping=.05;pcall(function() ping=LP:GetNetworkPing() end)
+                ping=type(ping)=='number' and ping==ping and math.clamp(ping,0,.35) or .05
+                local shorty=nameHas(item,'shorty')
+                local grace=(shorty and .72 or .20)+math.clamp(ping*3,0,.95)
+                local duration=math.max(CFG.AttackTime,S.PhaseMinimum)
+                local deadline=math.max(duration+2.0,3.5)
+                local confirmed=S.PhaseRequired and (S.PhaseShots or 0)>=S.PhaseRequired
+                if shorty and confirmed and S.PhaseLastShot and not S.ShortyConfirmedHoldUntil then
+                S.ShortyConfirmedHoldUntil=S.PhaseLastShot+math.clamp(.72+ping*4,.78,1.65)
+                end
+                S.PhaseAwaitingSecond=shorty and not confirmed and (S.PhaseFirstRequest~=nil or (S.PhaseShots or 0)>0) or false
+                if S.PhaseAwaitingSecond then
+                deadline=math.max(deadline,5.0)
+                if S.PhaseLastShot then deadline=math.max(deadline,S.PhaseLastShot-S.PhaseStart+duration+2.0) end
+                if S.PhaseFirstRequest then deadline=math.max(deadline,S.PhaseFirstRequest-S.PhaseStart+duration+2.0) end
+                end
+                local shortyHold=shorty and math.max(S.ShortyRequestHoldUntil or 0,S.ShortyConfirmedHoldUntil or 0) or 0
+                S.PhaseSettling=(confirmed and S.PhaseLastShot~=nil and now-S.PhaseLastShot<grace) or (shortyHold>now) or false
+                if S.PhaseSettling then return end
+                if confirmed and now-S.PhaseStart>=CFG.AttackTime then
+                S.Phase='void';S.PhaseStart=now;S.EvasionPoint=nil;S.EvasionPhase=nil;S.EvasionRetry=nil;S.PhaseItem=nil;S.PhaseTarget=nil;S.PhaseMinimum=nil;clearPhaseAmmo();return
+                end
+                if not confirmed and now-S.PhaseStart<deadline then return end
+                end
+                if target and not S.PhaseMinimum then
+                if not S.PhaseAnyRequest and now-S.PhaseStart<math.max(CFG.AttackTime+.65,.75) then return end
+                if S.PhaseAnyRequest and now-S.PhaseAnyRequest<math.max(CFG.AttackTime,.01) then return end
+                end
+                end
+                local duration=S.Phase=='attack' and math.max(CFG.AttackTime,S.PhaseMinimum or 0) or CFG.VoidSpamTime
+                if S.Phase=='attack' and target and isChainsaw(item) then
+                duration=math.max(duration,.45)
+                end
+                if now-S.PhaseStart>=math.max(duration,.01) then
+                S.Phase=S.Phase=='attack' and 'void' or 'attack';S.PhaseStart=now
+                S.EvasionPoint=nil;S.EvasionPhase=nil;S.EvasionRetry=nil
+                S.PhaseItem=nil;S.PhaseTarget=nil;S.PhaseMinimum=nil;clearPhaseAmmo()
+                end
+                end
+                local function restoreVoidPose()
+                local saved=S.VoidPose
+                if not saved then return end
+                S.VoidPose=nil
+                local root=saved.Root
+                if root and root.Parent then
+                pcall(function()
+                local linear=saved.Linear
+                local vy=positiveJumpY(root)
+                if vy and vy>linear.Y then linear=Vector3.new(linear.X,vy,linear.Z) end
+                root.CFrame=saved.CFrame
+                root.AssemblyLinearVelocity=linear
+                root.AssemblyAngularVelocity=saved.Angular
+                end)
+                end
+                end
+                __ookiiTamatamaState.RageRestoreMovementPose=restoreVoidPose
+                __ookiiTamatamaState.RageMovementActive=function() return CFG.RagebotEnabled end
+                __ookiiTamatamaState.RageLocalPose=function(root)
+                local saved=S.VoidPose
+                if saved and saved.Root==root then return saved.CFrame end
+                local sp=S.Spoofer
+                if sp and sp.rootPart==root then return sp.oldPos end
+                end
+                __ookiiTamatamaState.RageSetUnderLocalPose=function(root,cf,stopAngular)
+                local saved=S.VoidPose
+                if saved and saved.Root==root then
+                saved.CFrame=cf
+                local linear,angular=saved.Linear,saved.Angular
+                saved.Linear=Vector3.new(linear.X,0,linear.Z)
+                saved.Angular=stopAngular and Vector3.zero or Vector3.new(0,angular.Y,0)
+                return true
+                end
+                local sp=S.Spoofer
+                if sp and sp.rootPart==root and sp.oldPos then
+                sp.oldPos=cf
+                return true
+                end
+                return false
+                end
+                __ookiiTamatamaState.RagePosePending=function(root)
+                local sp=S.Spoofer
+                return sp~=nil and sp.rootPart==root and sp.oldPos~=nil
+                end
+                __ookiiTamatamaState.RageOwnsSpinPose=function(root,renderPhase)
+                if not CFG.RagebotEnabled or S.Root~=root then return false end
+                if S.VoidPose and S.VoidPose.Root==root then return true end
+                if __ookiiTamatamaState.RagePosePending(root) then return true end
+                if renderPhase==true then return false end
+                return S.SpinShotUntil~=nil and os.clock()<S.SpinShotUntil
+                end
+                local function stopVoidRestore()
+                if S.VoidPreConnection then S.VoidPreConnection:Disconnect();S.VoidPreConnection=nil end
+                if S.VoidRenderConnection then S.VoidRenderConnection:Disconnect();S.VoidRenderConnection=nil end
+                if S.VoidRenderName then pcall(function() RunService:UnbindFromRenderStep(S.VoidRenderName) end);S.VoidRenderName=nil end
+                restoreVoidPose()
+                end
+                local function startVoidRestore()
+                stopVoidRestore()
+                if RunService.PreSimulation then
+                S.VoidPreConnection=RunService.PreSimulation:Connect(restoreVoidPose)
+                end
+                S.VoidRenderName='OokiiTamatama_RageVoid_'..HttpService:GenerateGUID(false)
+                local ok=pcall(function() RunService:BindToRenderStep(S.VoidRenderName,Enum.RenderPriority.First.Value,restoreVoidPose) end)
+                if not ok then S.VoidRenderName=nil;S.VoidRenderConnection=RunService.RenderStepped:Connect(restoreVoidPose) end
+                end
+                local function restoreArms()
+                if S.ArmRecords then
+                for motor,v in pairs(S.ArmRecords) do if motor.Parent then pcall(function() motor.C0=v[1];motor.C1=v[2];motor.Transform=v[3] end) end end
+                end
+                S.ArmRecords=nil;S.LastWasKnife=false
+                end
+                local function syncArms(myChar,targetChar)
+                if not myChar or not targetChar or not myChar:FindFirstChildOfClass('Humanoid') or not targetChar:FindFirstChildOfClass('Humanoid') then return end
+                S.ArmRecords=S.ArmRecords or {}
+                local motors={}
+                for _,m in ipairs(__ookiiTamatamaState.GetDescendantsCached(targetChar)) do if m:IsA('Motor6D') and ARM_NAMES[m.Name] then motors[m.Name]=m end end
+                for _,m in ipairs(__ookiiTamatamaState.GetDescendantsCached(myChar)) do
+                local other=motors[m.Name]
+                if other and m:IsA('Motor6D') then
+                S.ArmRecords[m]=S.ArmRecords[m] or {m.C0,m.C1,m.Transform}
+                m.C0=other.C0;m.C1=other.C1;m.Transform=other.Transform
+                end
+                end
+                S.LastWasKnife=true
+                end
+                local function knifeFacing(part)
+                if not CameraRemote or not Utility or not part or not part.Parent then return end
+                local look=part.CFrame.LookVector
+                local flat=Vector3.new(look.X,0,look.Z)
+                if flat.Magnitude<.001 then return end
+                local yaw=math.atan2(-flat.X,-flat.Z)
+                pcall(function() CameraRemote:FireServer(Utility:EncodeCameraRotation(Vector2.new(0,yaw),true),nil) end)
+                end
+                local function invincible(c)
+                if not c then return true end
+                local r=c:FindFirstChild('HumanoidRootPart')
+                return (r and r:FindFirstChild('Attachment'))~=nil or c:FindFirstChildOfClass('ForceField')~=nil
+                end
+                local function attackable(p)
+                if p==LP or p.Parent~=Players then return false end
+                local c=p.Character
+                if not c or not c:IsDescendantOf(workspace) or invincible(c) then return false end
+                local h=c:FindFirstChildOfClass('Humanoid');local r=c:FindFirstChild('HumanoidRootPart')
+                if not h or not r or h.Health<=0 then return false end
+                if h:GetState()==Enum.HumanoidStateType.Dead then return false end
+                local a,b=LP:GetAttribute('TeamID'),p:GetAttribute('TeamID')
+                return a==nil or b==nil or a~=b
+                end
+                __ookiiTamatamaState.GetRageHUDTarget=function()
+                if CFG.RagebotEnabled and S.Root and S.Root.Parent then return S.Target end
+                return nil
+                end
+                local targetRandom=Random.new()
+                local function headHitbox(c)
+                if not c then return nil end
+                for _,name in ipairs({'HitboxHead','Head','HeadHitbox','Hitbox_Head'}) do
+                local head=c:FindFirstChild(name) or c:FindFirstChild(name,true)
+                if head and head:IsA('BasePart') and head:IsDescendantOf(c) then return head end
+                end
+                end
+                local function rageHeadLeadTime()
+                local now=os.clock()
+                if now-(S.HeadPingAt or 0)>.35 then
+                local ping=.045
+                pcall(function() ping=LP:GetNetworkPing() end)
+                if type(ping)~='number' or ping~=ping or ping<0 or ping>2 then ping=.045 end
+                S.HeadPing=ping;S.HeadPingAt=now
+                end
+                return math.clamp((S.HeadPing or .045)*.8+.018,.018,.14)
+                end
+                local function headAimPosition(c,hit,predict)
+                if not c then return hit and hit.Position or nil end
+                local visible=c:FindFirstChild('Head') or c:FindFirstChild('Head',true)
+                if not (visible and visible:IsA('BasePart') and visible:IsDescendantOf(c)) then visible=hit end
+                if not (visible and visible:IsA('BasePart')) then return nil end
+                local pos=visible.Position
+                if predict then
+                local root=c:FindFirstChild('HumanoidRootPart')
+                local velocity=visible.AssemblyLinearVelocity
+                if root and root:IsA('BasePart') and root.AssemblyLinearVelocity.Magnitude>velocity.Magnitude then velocity=root.AssemblyLinearVelocity end
+                local maxSpeed=180
+                if velocity.Magnitude>maxSpeed then velocity=velocity.Unit*maxSpeed end
+                local leadOffset=velocity*rageHeadLeadTime()
+                if leadOffset.Magnitude>8 then leadOffset=leadOffset.Unit*8 end
+                pos+=leadOffset
+                end
+                return pos
+                end
+                local function chainsawHitbox(c)
+                if not c then return nil end
+                for _,name in ipairs({'HitboxTorso','UpperTorso','Torso','HumanoidRootPart'}) do
+                local part=c:FindFirstChild(name) or c:FindFirstChild(name,true)
+                if part and part:IsA('BasePart') and part:IsDescendantOf(c) then return part end
+                end
+                end
+                local function selectable(p,item)
+                if not p or not attackable(p) then return false end
+                local c=p.Character
+                if isChainsaw(item) then return chainsawHitbox(c)~=nil end
+                return c and (headHitbox(c) or (isMelee(item) and c:FindFirstChild('HitboxTorso')))~=nil
+                end
+                local function kiciaFighter(player)
+                if not FC or not player then return nil end
+                local ok,fighter=pcall(function() return FC:GetFighter(player) end)
+                if ok and type(fighter)=='table' then return fighter end
+                end
+                local function kiciaEligible(player,item)
+                if not player or not selectable(player,item) then return false end
+                local ownEnv=LP:GetAttribute('EnvironmentID') or (LP.Character and LP.Character:GetAttribute('EnvironmentID'))
+                local otherEnv=player:GetAttribute('EnvironmentID') or (player.Character and player.Character:GetAttribute('EnvironmentID'))
+                if ownEnv~=nil and otherEnv~=nil and ownEnv~=otherEnv then return false end
+                local fighter=kiciaFighter(player)
+                local equipped=fighter and fighter.EquippedItem
+                if type(equipped)=='table' then
+                local inner=rawget(equipped,'Inner') or equipped
+                local info=equipped.Info or inner.Info
+                local cooldown=rawget(inner,'_deflect_cooldown')
+                local duration=type(info)=='table' and info.DeflectCooldown
+                if type(cooldown)=='number' and type(duration)=='number' and tick()<cooldown-duration then return false end
+                end
+                return true
+                end
+                local function kiciaShieldBelow(player)
+                local fighter=kiciaFighter(player)
+                if not fighter then return false end
+                local equipped=fighter.EquippedItem
+                local data=rawget(fighter,'Data') or rawget(fighter,'_data')
+                local rotation=type(data)=='table' and data.CameraRotation
+                if typeof(rotation)~='Vector2' then
+                local ok,value=pcall(function() return fighter:Get('CameraRotation') end)
+                if ok then rotation=value end
+                end
+                if typeof(rotation)~='Vector2' then return false end
+                local pitch=math.deg(rotation.X)
+                if nameHas(equipped,'riot shield','riotshield') then return pitch>22 and pitch<91 end
+                if type(fighter.Items)=='table' then
+                for _,candidate in pairs(fighter.Items) do
+                if type(candidate)=='table' and nameHas(candidate,'riot shield','riotshield') then
+                return not ((pitch>315 and pitch<360) or (pitch>0 and pitch<91))
+                end
+                end
+                end
+                return false
+                end
+                local function kiciaReserve(item)
+                local ok,value=pcall(function() return item:Get('AmmoReserve') end)
+                if ok and type(value)=='number' then return value end
+                local data=type(item)=='table' and (rawget(item,'_data') or item.Data)
+                return type(data)=='table' and tonumber(data.AmmoReserve) or nil
+                end
+                local function kiciaWeapon(fighter,equipped,now)
+                local lock=Library.Toggles and Library.Toggles.OokiiWeaponLockEnabled
+                if lock and lock.Value then return false end
+                if type(fighter.Items)~='table' then return false end
+                local ready,empty,readySlot,emptySlot=nil,nil,math.huge,math.huge
+                for key,candidate in pairs(fighter.Items) do
+                if type(candidate)=='table' and (candidate.Info or type(candidate.Get)=='function') and not isUtility(candidate) then
+                local slot=getSlot(candidate) or tonumber(key)
+                if type(slot)=='number' and slot>=1 and slot<=3 then
+                local ammo=phaseAmmo(candidate)
+                local reserve=kiciaReserve(candidate)
+                if isMelee(candidate) or ammo==nil or ammo>0 then
+                if slot<readySlot then ready,readySlot=candidate,slot end
+                elseif reserve and reserve>0 and slot<emptySlot then empty,emptySlot=candidate,slot end
+                end
+                end
+                end
+                local chosen=ready or empty
+                local slot=ready and readySlot or emptySlot
+                if not chosen or chosen==equipped or type(fighter.EquipItem)~='function' then return false end
+                if now>=(S.KiciaEquipAt or 0) then
+                S.KiciaEquipAt=now+.16
+                local ok,result=pcall(fighter.EquipItem,fighter,chosen)
+                if not ok or result==false then pcall(fighter.EquipItem,fighter,slot) end
+                end
+                return true
+                end
+                local function elisiumGet(obj,key)
+                if not obj then return nil end
+                local ok,v=pcall(function() return obj:Get(key) end)
+                if ok then return v end
+                end
+                local function elisiumFighter(player)
+                local f=kiciaFighter(player)
+                if f then return f end
+                if FC and type(FC.Objects)=='table' then
+                for _,candidate in pairs(FC.Objects) do
+                if candidate.Player==player then return candidate end
+                end
+                end
+                end
+                local function elisiumMatch(f)
+                if not f or elisiumGet(f,'IsInDuel')~=true then return false end
+                local ok,active=pcall(function() return f:IsActive() end)
+                if not ok or not active then return false end
+                local env=LP:GetAttribute('EnvironmentID') or elisiumGet(f,'EnvironmentID')
+                local charEnv=LP.Character and LP.Character:GetAttribute('EnvironmentID')
+                return env~=nil and (charEnv==nil or charEnv==env)
+                end
+                local function elisiumEligible(p,item)
+                if not p or p==LP or p.Parent~=Players then return false end
+                local my=FC and FC.LocalFighter
+                local f=elisiumFighter(p)
+                if not elisiumMatch(my) or not f or elisiumGet(f,'IsInDuel')~=true then return false end
+                local env=LP:GetAttribute('EnvironmentID') or elisiumGet(my,'EnvironmentID')
+                local their=p:GetAttribute('EnvironmentID') or elisiumGet(f,'EnvironmentID')
+                local c=p.Character
+                if not c or their~=env then return false end
+                local ce=c:GetAttribute('EnvironmentID')
+                if ce~=nil and ce~=env then return false end
+                local team=LP:GetAttribute('TeamID') or elisiumGet(my,'TeamID')
+                local enemyTeam=p:GetAttribute('TeamID') or elisiumGet(f,'TeamID')
+                if elisiumGet(my,'TeamkillEnabled')~=true and team~=nil and enemyTeam~=nil and team==enemyTeam then return false end
+                local h=c:FindFirstChildOfClass('Humanoid')
+                if not h or h.Health<=0 or not c:FindFirstChild('HumanoidRootPart') or not headHitbox(c) then return false end
+                local data=f.Entity and f.Entity.Data
+                if (data and data.IsInvincible==true) or c:FindFirstChildOfClass('ForceField') then return false end
+                local weapon=f.EquippedItem
+                if weapon and weapon.Name=='Katana' then
+                local inner=rawget(weapon,'Inner') or weapon
+                local now=tick()
+                if (tonumber(inner._attack_cooldown) or 0)>now and (tonumber(inner._deflect_cooldown) or 0)>now and (tonumber(inner._deflect_hash) or 0)%2==1 then return false end
+                end
+                return true
+                end
+                local function elisiumAbove(p)
+                local f=elisiumFighter(p)
+                if not f then return true end
+                local ok,above=pcall(function()
+                if f.EquippedItem and f.EquippedItem.Name=='Riot Shield' then
+                local pitch=math.deg(f:GetCameraRotation().X)
+                return not (pitch>22 and pitch<91)
+                end
+                for _,weapon in pairs(f.Items or {}) do
+                if weapon.Name=='Riot Shield' then
+                local pitch=math.deg(f:GetCameraRotation().X)
+                return (pitch>315 and pitch<360) or (pitch>0 and pitch<91)
+                end
+                end
+                return true
+                end)
+                return not ok or above~=false
+                end
+                local function elisiumSlot(item)
+                return elisiumGet(item,'ItemIndex') or (item and item.Data and item.Data.ItemIndex) or getSlot(item)
+                end
+                local function elisiumMedkit(f,item,now)
+                local hum=LP.Character and LP.Character:FindFirstChildOfClass('Humanoid')
+                if not hum or hum.Health>60 then S.ElisiumHealing=false;return false end
+                local medkit
+                for _,v in pairs(f.Items or {}) do
+                if elisiumSlot(v)==4 and (v.Name=='Medkit' or elisiumGet(v,'ItemName')=='Medkit') then medkit=v;break end
+                end
+                if not medkit then S.ElisiumHealing=false;return false end
+                if not S.ElisiumHealing and hum.Health<60 and tick()>(tonumber(medkit._use_cooldown) or 0) and not medkit._is_using then S.ElisiumHealing=true end
+                if not S.ElisiumHealing then return false end
+                if item~=medkit then
+                if now>=(S.ElisiumEquipAt or 0) then S.ElisiumEquipAt=now+.35;pcall(f.EquipItem,f,4) end
+                elseif tick()>(tonumber(medkit._use_cooldown) or 0) and not medkit._is_using and now>=(S.ElisiumHealAt or 0) then
+                S.ElisiumHealAt=now+.35;withIdentity(2,function() medkit:Input('StartShooting') end)
+                end
+                S.ElisiumStatus='healing...'
+                return true
+                end
+                local function elisiumWeapon(f,item,now)
+                local lock=Library.Toggles and Library.Toggles.OokiiWeaponLockEnabled
+                if lock and lock.Value then return false end
+                local current=elisiumSlot(item)
+                if current==3 then return false end
+                local chosen,chosenSlot
+                if (current==1 or current==2) and ((phaseAmmo(item) or 1)>0 or (kiciaReserve(item) or 0)>0) then return false end
+                for slot=1,3 do
+                for _,v in pairs(f.Items or {}) do
+                if elisiumSlot(v)==slot and (slot==3 or (phaseAmmo(v) or 0)>0 or (kiciaReserve(v) or 0)>0) then chosen,chosenSlot=v,slot;break end
+                end
+                if chosen then break end
+                end
+                if not chosen or chosen==item then return false end
+                if now>=(S.ElisiumEquipAt or 0) then S.ElisiumEquipAt=now+.35;pcall(f.EquipItem,f,chosenSlot) end
+                S.ElisiumStatus='swapping...';return true
+                end
+                local function elisiumReload(item,now)
+                if not item or isMelee(item) or elisiumSlot(item)==3 then return false end
+                local reloading=false
+                pcall(function()
+                for _,name in ipairs({'EmptyReload','EmptyReloadStart','EmptyReloadSegment','EmptyReloadFinish','Reload'}) do
+                if item.ViewModel and item.ViewModel:IsAnimationPlaying(name) then reloading=true;break end
+                end
+                end)
+                local ammo=phaseAmmo(item)
+                if reloading or (ammo~=nil and ammo<=0) then
+                if not reloading and (kiciaReserve(item) or 0)>0 and now>=(S.ModeReloadAt or 0) then
+                S.ModeReloadAt=now+.35;withIdentity(2,function() item:Input('StartReloading') end)
+                end
+                S.ElisiumWasReloading=true;S.ElisiumStatus='reloading...';return true
+                end
+                if S.ElisiumWasReloading then S.ElisiumWasReloading=false;S.ElisiumWaitUntil=now+.3 end
+                if now<(S.ElisiumWaitUntil or 0) then S.ElisiumStatus='waiting...';return true end
+                return false
+                end
+                local function resolveTarget(item)
+                if CFG.Mode=='Elisium Rage' then
+                if S.SelectedUserId then
+                local p=Players:GetPlayerByUserId(S.SelectedUserId)
+                return elisiumEligible(p,item) and p or nil
+                end
+                if CFG.Runner and S.RunnerState and elisiumEligible(S.RunnerState.Target,item) then return S.RunnerState.Target end
+                local env=LP:GetAttribute('EnvironmentID') or elisiumGet(FC.LocalFighter,'EnvironmentID')
+                if S.ElisiumEnvironment~=env then S.ElisiumEnvironment=env;S.ElisiumPrevious=nil;S.ElisiumTarget=nil end
+                if elisiumEligible(S.ElisiumTarget,item) then return S.ElisiumTarget end
+                if S.ElisiumTarget then S.ElisiumPrevious=S.ElisiumTarget end
+                local candidates={}
+                for _,p in ipairs(__ookiiTamatamaState.PlayerCache.Get()) do if elisiumEligible(p,item) then candidates[#candidates+1]=p end end
+                table.sort(candidates,function(a,b) return a.UserId<b.UserId end)
+                local chosen
+                for _,p in ipairs(candidates) do if p~=S.ElisiumPrevious then chosen=p;break end end
+                S.ElisiumTarget=chosen or candidates[1]
+                return S.ElisiumTarget
+                end
+                if CFG.Mode=='Nemesis Rage' or CFG.Mode=='Sleepy Rage' then
+                if S.SelectedUserId then
+                local p=Players:GetPlayerByUserId(S.SelectedUserId)
+                return selectable(p,item) and p or nil
+                end
+                local origin=S.Spoofer and S.Spoofer.oldPos or (S.Root and S.Root.CFrame)
+                local best,choice=math.huge,nil
+                if not origin then return nil end
+                for _,p in ipairs(__ookiiTamatamaState.PlayerCache.Get()) do
+                if selectable(p,item) then
+                local root=p.Character and p.Character:FindFirstChild('HumanoidRootPart')
+                if root then
+                local d=(root.Position-origin.Position).Magnitude
+                if d<best then best,choice=d,p end
+                end
+                end
+                end
+                return choice
+                end
+                if CFG.Mode=='Kiciahook Rage' then
+                if S.SelectedUserId then
+                local selected=Players:GetPlayerByUserId(S.SelectedUserId)
+                return kiciaEligible(selected,item) and selected or nil
+                end
+                if CFG.Runner and S.RunnerState and kiciaEligible(S.RunnerState.Target,item) then return S.RunnerState.Target end
+                for _,player in ipairs(__ookiiTamatamaState.PlayerCache.Get()) do
+                if kiciaEligible(player,item) then return player end
+                end
+                return nil
+                end
+                if S.SelectedUserId then
+                local selected=Players:GetPlayerByUserId(S.SelectedUserId)
+                return selectable(selected,item) and selected or nil
+                end
+                if CFG.Runner and S.RunnerState and selectable(S.RunnerState.Target,item) then return S.RunnerState.Target end
+                if selectable(S.Target,item) then return S.Target end
+                local choice,count=nil,0
+                if CFG.Mode~='Original Rage' then
+                local camera=workspace.CurrentCamera
+                local origin=S.Spoofer and S.Spoofer.oldPos or (S.Root and S.Root.CFrame)
+                local best=math.huge
+                local point=camera and camera.ViewportSize/2
+                if CFG.Mode=='SwiftNoob Rage' then point=game:GetService('UserInputService'):GetMouseLocation() end
+                local env=LP:GetAttribute('EnvironmentID')
+                for _,p in ipairs(__ookiiTamatamaState.PlayerCache.Get()) do
+                if selectable(p,item) then
+                local c=p.Character
+                local r=c:FindFirstChild('HumanoidRootPart')
+                local h=headHitbox(c) or c:FindFirstChild('Head') or r
+                local score
+                if isMelee(item) and origin and h then
+                local distance=(h.Position-origin.Position).Magnitude
+                if CFG.Mode=='Illusionary Rage' then
+                local params=RaycastParams.new();params.FilterType=Enum.RaycastFilterType.Exclude;params.FilterDescendantsInstances={LP.Character,c};params.IgnoreWater=true
+                if (CFG.MaxDistance==0 or distance<=CFG.MaxDistance) and (not CFG.WallCheck or not workspace:Raycast(origin.Position,h.Position-origin.Position,params)) then score=distance end
+                else score=distance end
+                elseif not isMelee(item) and camera and point and h then
+                local projected,onScreen=camera:WorldToViewportPoint(h.Position)
+                if onScreen then
+                local distance=(Vector2.new(projected.X,projected.Y)-point).Magnitude
+                local limit=CFG.Mode=='SwiftNoob Rage' and 500 or ((camera.ViewportSize.Y/2)/math.tan(math.rad(camera.FieldOfView)/2)*math.tan(math.rad(math.clamp(CFG.FOVRadius,1,179)/2)))
+                if distance<=limit then
+                if CFG.Mode=='Illusionary Rage' then
+                local params=RaycastParams.new();params.FilterType=Enum.RaycastFilterType.Exclude;params.FilterDescendantsInstances={LP.Character,c};params.IgnoreWater=true
+                if (CFG.MaxDistance==0 or not origin or (h.Position-origin.Position).Magnitude<=CFG.MaxDistance) and (not CFG.WallCheck or not workspace:Raycast(camera.CFrame.Position,h.Position-camera.CFrame.Position,params)) then score=distance end
+                else score=distance end
+                end
+                end
+                end
+                if score and score<best then best=score;choice=p end
+                end
+                end
+                return choice
+                end
+                for _,p in ipairs(__ookiiTamatamaState.PlayerCache.Get()) do
+                if selectable(p,item) then
+                count+=1
+                if targetRandom:NextInteger(1,count)==1 then choice=p end
+                end
+                end
+                return choice
+                end
+                local function resetRunner()
+                S.RunnerState=nil
+                end
+                local function runnerWaiting(target)
+                if not CFG.Runner or not target then resetRunner();return false end
+                local character=target.Character
+                local mine=LP.Character
+                local enemyHum=character and character:FindFirstChildOfClass('Humanoid')
+                local myHum=mine and mine:FindFirstChildOfClass('Humanoid')
+                if not enemyHum or not myHum or enemyHum.Health<=0 or myHum.Health<=0 then resetRunner();return false end
+                local hp,own=enemyHum.Health,myHum.Health
+                local run=S.RunnerState
+                if not run or run.Target~=target or run.Character~=character or run.OwnCharacter~=mine then
+                run={Target=target,Character=character,OwnCharacter=mine,Waiting=false}
+                S.RunnerState=run
+                end
+                local was=run.Waiting
+                if run.Waiting then
+                if hp>own then run.Waiting=false end
+                elseif own>hp then
+                run.Waiting=true
+                end
+                if was~=run.Waiting then
+                S.AttackEpoch=(S.AttackEpoch or 0)+1
+                S.PosSetFrame=false;S.PosSetAt=0;S.AttackHoldUntil=0;S.SpinShotUntil=nil
+                S.WasBlocked=false;S.LastFire=0
+                resetVoidPhase()
+                end
+                return run.Waiting
+                end
+                local function blocked(c,item)
+                if invincible(c) or not item then return true end
+                if nameHas(item,'bow') then return false end
+                local now=tick();local key
+                pcall(function() key=item:Get('ObjectID') end);key=key or tostring(item)
+                local inner=rawget(item,'Inner');if type(inner)~='table' then inner=item end
+                local data=rawget(item,'_data');if type(data)~='table' then data=inner.Data or {} end
+                for _,field in ipairs({'_reload_cooldown','_reload_cancel_cooldown'}) do
+                local cd=rawget(inner,field)
+                if type(cd)=='number' and now<cd then S.ReloadEnd[key]=math.max(S.ReloadEnd[key] or 0,cd) end
+                end
+                if S.ReloadEnd[key] then if now<S.ReloadEnd[key] then return true else S.ReloadEnd[key]=nil end end
+                local ammo,reserve=rawget(data,'Ammo'),rawget(data,'AmmoReserve')
+                if type(ammo)=='number' and ammo<=0 and type(reserve)=='number' and reserve<=0 then return true end
+                local cd=rawget(item,'_equip_cooldown');return type(cd)=='number' and now<cd
+                end
+                local function fire(target,serverPos,knife)
+                if not target or not target.Character then return end
+                local f=FC.LocalFighter;local item=f and f.EquippedItem
+                if not item or isUtility(item) or not UseRemote then return end
+                local c=target.Character;local r=c:FindFirstChild('HumanoidRootPart')
+                local melee=isMelee(item)
+                local chainsaw=isChainsaw(item)
+                local hit=chainsaw and chainsawHitbox(c) or headHitbox(c)
+                if melee then hit=hit or c:FindFirstChild('HitboxTorso') or r end
+                if not hit or not hit:IsA('BasePart') or not serverPos then return end
+                local objectId=item:Get('ObjectID');if not objectId then return end
+                if CFG.Mode=='Elisium Rage' then
+                local hitbox=headHitbox(c)
+                if not r or not hitbox or not elisiumEligible(target,item) then return false end
+                local above=elisiumAbove(target)
+                local _,yaw,roll=r.CFrame:ToOrientation()
+                local rotation={[utf8.char(0)]=0,[utf8.char(1)]=above and -90000000 or 90000000,[utf8.char(2)]=0,[utf8.char(3)]=above and -math.pi/2 or math.pi/2,[utf8.char(4)]=yaw,[utf8.char(5)]=roll}
+                local hitData={[utf8.char(0)]=hitbox,[utf8.char(1)]=rotation,[utf8.char(2)]=hitbox,[utf8.char(3)]={[utf8.char(0)]=0,[utf8.char(1)]=melee and 0 or 1,[utf8.char(2)]=0,[utf8.char(3)]=0,[utf8.char(4)]=0,[utf8.char(5)]=0}}
+                local now=os.clock()
+                local fast=Library.Toggles and Library.Toggles.OokiiTamatamaFastItems
+                local isKnife=melee and item.Name=='Knife'
+                if melee and not (isKnife and now<(S.ElisiumHitUntil or 0)) and now<(S.ElisiumAttackCooldown or 0) and not (fast and fast.Value) then return false end
+                local data={[utf8.char(1)]=hitData}
+                local action=Enums:ToEnum(isKnife and 'StartAiming' or 'StartShooting')
+                if isKnife then data[utf8.char(2)]=Enums:ToEnum('HeavyAttack1') elseif not melee then data[utf8.char(2)]=true end
+                local ok,err=withIdentity(2,function() UseRemote:FireServer(objectId,action,data,nil) end)
+                if not ok then return false end
+                if isKnife and now>=(S.ElisiumHitUntil or 0) then S.ElisiumHitUntil=now+.625;S.ElisiumAttackCooldown=now+1.25 end
+                S.ElisiumStatus=(melee and 'hitting ' or 'killing ')..target.Name..'...'
+                if CFG.VoidSpamEnabled and S.Phase=='attack' and S.PhaseItem==item and S.PhaseTarget==target then
+                S.PhaseAnyRequest=S.PhaseAnyRequest or now
+                if nameHas(item,'shorty') then S.PhaseFirstRequest=S.PhaseFirstRequest or now end
+                end
+                return true
+                end
+                local sampledHeadPosition
+                if CFG.V2LegacyShotPose and not melee and not CFG.ShotMode and CFG.Mode=='Original Rage' then -- v144: legacy pose disabled by default
+                if target.Character~=c or not r or not r:IsDescendantOf(c) then return end
+                hit=headHitbox(c)
+                if not hit then return end
+                local rootPose=r.CFrame
+                local shorty=nameHas(item,'shorty')
+                local headPosition=headAimPosition(c,hit,not shorty)
+                if not headPosition then return end
+                local look=rootPose.LookVector
+                local flat=Vector3.new(look.X,0,look.Z)
+                flat=flat.Magnitude>.001 and flat.Unit or Vector3.new(0,0,-1)
+                local sling=nameHas(item,'slingshot','sling shot')
+                if sling then
+                serverPos=headPosition+Vector3.new(0,4,0)
+                elseif CFG.RiotShield then
+                serverPos=headPosition+flat*4+Vector3.new(0,.35,0)
+                elseif shorty then
+                local chest=r.Position+Vector3.new(0,1.15,0)
+                if (headPosition-chest).Magnitude>3.25 then chest=headPosition-Vector3.new(0,1.1,0) end
+                serverPos=chest
+                else
+                serverPos=headPosition+Vector3.new(0,2.15,0)
+                end
+                local delta=headPosition-serverPos
+                if delta.Magnitude<=.001 then return end
+                local shotUp=Vector3.yAxis
+                local shotDir=delta.Unit
+                if math.abs(shotDir:Dot(shotUp))>.98 then shotUp=math.abs(shotDir.X)<math.abs(shotDir.Z) and Vector3.xAxis or Vector3.zAxis end
+                local shotPose=CFrame.lookAt(serverPos,headPosition,shotUp)
+                local rageGunBackDown=not sling and not nameHas(item,'bow') and not CFG.RiotShield
+                if rageGunBackDown then
+                shotPose=CFrame.lookAt(serverPos,serverPos+Vector3.yAxis,flat)
+                elseif sling then
+                shotPose=shotPose*CFrame.Angles(math.pi/2,0,0)
+                end
+                local sp=S.Spoofer
+                if not sp or sp.rootPart~=S.Root or not S.Root or not S.Root.Parent then return end
+                if S.RepRoot~=S.Root or S.RepPart~=hit then setRepRoot(S.Root,hit) end
+                if sp.pos~=shotPose or not sp.appliedPose or S.Root.CFrame~=sp.appliedPose then
+                sp:SetServer(shotPose);sp:Beat()
+                end
+                end
+                if not melee then
+                if target.Character~=c or not r or not r:IsDescendantOf(c) then return end
+                hit=headHitbox(c)
+                if not hit then return end
+                if S.Root and (S.RepRoot~=S.Root or S.RepPart~=hit) then setRepRoot(S.Root,hit) end
+                local sp=S.Spoofer
+                if sp and sp.rootPart==S.Root and sp.appliedPose then
+                serverPos=sp.appliedPose.Position
+                end
+                local shorty=nameHas(item,'shorty')
+                sampledHeadPosition=headAimPosition(c,hit,CFG.Mode=='Original Rage' and not shorty) or hit.CFrame.Position
+                local p=sampledHeadPosition
+                if not (math.abs(p.X)<math.huge and math.abs(p.Y)<math.huge and math.abs(p.Z)<math.huge) then return end
+                end
+                local cf,offset,action,anim
+                if knife then
+                if not r then return end
+                local delta=r.Position-serverPos
+                cf=delta.Magnitude>.001 and (CFrame.lookAt(Vector3.zero,delta)+serverPos) or r.CFrame
+                hit=r;offset=CFrame.new();action=Enums:ToEnum('StartAiming')
+                pcall(function() anim=Enums:ToEnum('HeavyAttackAnimation1') end)
+                if not anim then pcall(function() anim=Enums:ToEnum('HeavyAttack1') end) end
+                else
+                local aim=sampledHeadPosition or hit.Position
+                if melee and r and not chainsaw then local ping=.05;pcall(function() ping=LP:GetNetworkPing() end);aim=aim+r.AssemblyLinearVelocity*math.clamp(ping,0,.25) end
+                if (aim-serverPos).Magnitude<=.0001 then return end
+                local direction=(aim-serverPos).Unit
+                local up=Vector3.yAxis
+                if math.abs(direction:Dot(up))>.98 then
+                up=math.abs(direction.X)<math.abs(direction.Z) and Vector3.xAxis or Vector3.zAxis
+                end
+                cf=CFrame.lookAt(Vector3.zero,direction,up)+serverPos;offset=CFrame.new(.43,.25,.42);action=Enums:ToEnum('StartShooting')
+                if (not melee or chainsaw) and S.Root and (S.RepRoot~=S.Root or S.RepPart~=hit) then setRepRoot(S.Root,hit) end
+                end
+                if not action then return end
+                if melee and not chainsaw and r and __ookiiTamatamaState.PrepareRageMeleeAttack then
+                local ok,adjusted=pcall(__ookiiTamatamaState.PrepareRageMeleeAttack,r,serverPos,cf,knife,item)
+                if ok and typeof(adjusted)=='CFrame' then cf=adjusted end
+                end
+                local data={[utf8.char(1)]={[utf8.char(0)]=Utility:EncodeCFrame(cf),[utf8.char(1)]=Utility:EncodeCFrame(cf),[utf8.char(2)]=hit,[utf8.char(3)]=Utility:EncodeCFrame(offset)}}
+                if anim then data[utf8.char(2)]=anim end
+                local sent,sendError=withIdentity(2,function()
+                if knife then knifeFacing(r) end
+                UseRemote:FireServer(objectId,action,data,nil)
+                end)
+                if not sent then
+                if os.clock()-(S.LastShotWarning or -math.huge)>3 then
+                S.LastShotWarning=os.clock();warn('[Rage v2 shot] '..tostring(sendError))
+                end
+                return false
+                end
+                if CFG.VoidSpamEnabled and S.Phase=='attack' and S.PhaseItem==item and S.PhaseTarget==target then
+                local requestAt=os.clock()
+                S.PhaseAnyRequest=S.PhaseAnyRequest or requestAt
+                if nameHas(item,'shorty') then
+                S.PhaseFirstRequest=S.PhaseFirstRequest or requestAt
+                local ping=.05;pcall(function() ping=LP:GetNetworkPing() end)
+                ping=type(ping)=='number' and ping==ping and math.clamp(ping,0,.35) or .05
+                S.ShortyRequestHoldUntil=math.max(S.ShortyRequestHoldUntil or 0,requestAt+math.clamp(.48+ping*3,.55,1.25))
+                end
+                end
+                return true
+                end
+                local function clearPosition()
+                if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('Rage Void') end
+                S.ReacquireSample=nil;S.ReacquireUntil=nil;S.ReacquireHoldUntil=nil;S.ReacquireNext=nil
+                S.ApproachTarget=nil;S.ApproachItem=nil;S.ApproachCharacter=nil;S.ApproachUntil=nil;S.ApproachPosition=nil
+                resetRunner()
+                S.SpinShotUntil=nil
+                restoreVoidPose()
+                S.JumpRoot=nil;S.JumpUntil=nil
+                __ookiiTamatamaState.ExternalRageBackstabTarget=nil
+                setRepRoot(nil,nil);restoreArms()
+                if S.Spoofer then S.Spoofer:Destroy();S.Spoofer=nil end
+                S.Root=nil;S.Target=nil;S.StartItem=nil;S.StartCharacter=nil;S.StartTarget=nil;S.Generation+=1;S.InEscape=false;S.KiciaEquipAt=nil;S.KiciaKnifeUntil=nil;S.KiciaKnifeReady=nil;S.ModeReloadAt=nil;S.ElisiumHealing=nil;S.ElisiumHealAt=nil;S.ElisiumEquipAt=nil;S.ElisiumWasReloading=nil;S.ElisiumWaitUntil=nil;S.ElisiumHitUntil=nil;S.ElisiumAttackCooldown=nil;S.ElisiumStatus=nil;S.ElisiumTarget=nil;S.ElisiumPrevious=nil;S.ElisiumEnvironment=nil;resetVoidPhase()
+                end
+                local Evasion={Random=Random.new(),Collection=game:GetService('CollectionService')}
+                function Evasion:RingPoint(anchor,minR,maxR)
+                local angle=self.Random:NextNumber(0,2*math.pi)
+                local radius=self.Random:NextNumber(minR,maxR)
+                return CFrame.new(anchor+Vector3.new(math.cos(angle)*radius,0,math.sin(angle)*radius))*CFrame.fromOrientation(self.Random:NextNumber(0,2*math.pi),self.Random:NextNumber(0,2*math.pi),self.Random:NextNumber(0,2*math.pi))
+                end
+                function Evasion:Scatter(cf,fromCharacter,radius,factor)
+                local pos=cf.Position
+                local anchor=fromCharacter and pos or Vector3.new(0,pos.Y,0)
+                local ring=self:RingPoint(anchor,radius,radius+radius*factor)
+                local p=ring.Position
+                local x,y,z=p.X,p.Y,p.Z
+                local pick=self.Random:NextInteger(1,3)
+                if pick==1 then x=1073741824 elseif pick==2 then y=1073741824 else z=1073741824 end
+                return ring-p+Vector3.new(x,y,z)
+                end
+                function Evasion:Compute(cf)
+                local mode=CFG.EvasionMode
+                if mode=='Illusionary Void (fallback)' then return voidRandomEvasion(cf) end
+                if CFG.Mode=='Sleepy Rage' and mode~='God Mode' then
+                local depth=({Aggressive=85,Subterranean=15,Adaptive=50,Legit=50})[mode]
+                if depth then return cf-Vector3.new(0,depth,0) end
+                end
+                if mode=='Nemesis Void' then
+                local p=cf.Position
+                return CFrame.new(p.X,-80-math.clamp(CFG.NemesisStrength,8,55)*3,p.Z)*cf.Rotation
+                end
+                if mode=='SwiftNoob Void' then
+                return CFrame.new(self.Random:NextInteger(-10000,10000),-99999999999,self.Random:NextInteger(-10000,10000))
+                end
+                if CFG.Mode=='Elisium Rage' and mode~='God Mode' then
+                if mode=='void' or (CFG.VoidSpamEnabled and S.Phase=='void') then
+                if S.EvasionPhase~=S.Phase or not S.EvasionPoint then
+                local x=self.Random:NextInteger(67108864,134217728)
+                local z=self.Random:NextInteger(67108864,134217728)
+                S.EvasionPoint=CFrame.new(x,0,z);S.EvasionPhase=S.Phase
+                end
+                return S.EvasionPoint
+                end
+                local params=RaycastParams.new();params.FilterType=Enum.RaycastFilterType.Exclude
+                params.FilterDescendantsInstances={LP.Character};params.IgnoreWater=true;params.RespectCanCollide=true
+                if mode=='underground' then
+                local hit=workspace:Raycast(cf.Position+Vector3.new(0,2,0),Vector3.new(0,-512,0),params)
+                if hit then
+                local y=math.max(hit.Position.Y-CFG.UndergroundDepth,workspace.FallenPartsDestroyHeight+10)
+                if y<=hit.Position.Y-5 then return cf+Vector3.new(0,y-cf.Position.Y,0) end
+                end
+                elseif mode=='random pos' then
+                if S.EvasionPoint and S.EvasionPhase=='random pos' and os.clock()<(S.EvasionRetry or 0) then return S.EvasionPoint end
+                for _=1,20 do
+                local a=self.Random:NextNumber(0,2*math.pi);local d=self.Random:NextNumber(35,100)
+                local hit=workspace:Raycast(cf.Position+Vector3.new(math.cos(a)*d,50,math.sin(a)*d),Vector3.new(0,-100,0),params)
+                if hit then
+                local spot=hit.Position+Vector3.new(0,3,0)
+                local ok,blockedSpot=pcall(function() return Utility:IsWithinTaggedParts('OutOfBoundsPart',spot) or Utility:IsWithinTaggedParts('Barrier',spot) end)
+                if ok and not blockedSpot then
+                S.EvasionPoint=CFrame.new(spot);S.EvasionPhase='random pos';S.EvasionRetry=os.clock()+.25
+                return S.EvasionPoint
+                end
+                end
+                end
+                end
+                return CFrame.new(self.Random:NextInteger(67108864,134217728),0,self.Random:NextInteger(67108864,134217728))
+                end
+                if mode=='Random' then return self:Scatter(cf,CFG.CharacterOrigin,CFG.BaseRadius,CFG.RandomRange) end
+                if mode=='Translocate' then
+                if S.Target then
+                for _,part in ipairs(self.Collection:GetTagged('OutOfBoundsPart')) do
+                if part:IsA('BasePart') and part:IsDescendantOf(workspace) and part:GetAttribute('KillDelay')==0 then
+                return part.CFrame*CFrame.new(0,-part.Size.Y/2+CFG.TranslocateOffset,0)
+                end
+                end
+                end
+                return self:RingPoint(cf.Position,10000,1000000000)
+                end
+                if mode=='ProjectileBreaker' then
+                return self:Scatter(cf,false,100,.5)
+                end
+                local gm=__ookiiTamatamaState.GodMode
+                return gm and gm.RandomXYZ and gm.RandomXYZ(cf)
+                end
+                local function escape(root,base,item,forceGodMode)
+                S.ApproachTarget=nil;S.ApproachItem=nil;S.ApproachCharacter=nil;S.ApproachUntil=nil;S.ApproachPosition=nil
+                __ookiiTamatamaState.ExternalRageBackstabTarget=nil
+                setRepRoot(nil,nil)
+                if S.LastWasKnife then restoreArms() end
+                if not S.InEscape then S.AttackEpoch=(S.AttackEpoch or 0)+1 end
+                S.InEscape=true
+                if isChainsaw(item) then S.PosSetFrame=false end
+                restoreVoidPose()
+                local sp=S.Spoofer
+                if sp then
+                sp:Restore();sp.pos=nil
+                end
+                if not root.Parent then return end
+                if __ookiiTamatamaState.FlightActive and __ookiiTamatamaState.FlightActive(root) then return end
+                local cf=root.CFrame;local p=cf.Position
+                if not (math.abs(p.X)<10000000 and math.abs(p.Y)<10000000 and math.abs(p.Z)<10000000) then return end
+                local destination
+                if forceGodMode then
+                local gm=__ookiiTamatamaState.GodMode
+                destination=gm and gm.RandomXYZ and gm.RandomXYZ(cf)
+                else
+                destination=Evasion:Compute(cf)
+                end
+                if typeof(destination)~='CFrame' then return end
+                S.VoidPose={Root=root,CFrame=cf,Linear=root.AssemblyLinearVelocity,Angular=root.AssemblyAngularVelocity}
+                local ok=pcall(function() root.CFrame=destination end)
+                if not ok then restoreVoidPose()
+                elseif type(__ookiiTamatamaState.RealPositionPush)=='function' then __ookiiTamatamaState.RealPositionPush(root.CFrame,'Rage Void') end
+                end
+                local function update()
+                restoreVoidPose()
+                if not CFG.RagebotEnabled or not __ookiiTamatamaState.IsCurrent() or not __ookiiTamatamaState.MovementAllowed(ID) then if S.Root then clearPosition() end return end
+                if not FC or not Enums or not Utility or not UseRemote then return end
+                local f=FC.LocalFighter;local root=f and f.Entity and f.Entity.RootPart
+                if not root or not root.Parent then if S.Root then clearPosition() end return end
+                if S.Root~=root then
+                clearPosition();S.Root=root;S.Spoofer=PositionSpoofer.new(root);resetVoidPhase();S.AttackHoldUntil=0;S.PosSetFrame=false;S.PosSetAt=0;S.LastFire=0;S.WasBlocked=false
+                end
+                local now=os.clock()
+                if S.JumpRoot and not infiniteJumpWindow(root) then S.JumpRoot=nil;S.JumpUntil=nil end
+                local item=f.EquippedItem
+                -- Attack Mode None always escapes and never equips, sticks or fires.
+                if __v144AttackMode=='None' then
+                S.Target=nil;S.AttackHoldUntil=0;S.PosSetFrame=false
+                escape(root,S.LastKnownTargetPos or root.Position,item)
+                return
+                end
+                local __v144RequestedSlot=({Primary=1,Secondary=2,Melee=3})[__v144AttackMode]
+                if __v144RequestedSlot and tonumber(getSlot(item))~=__v144RequestedSlot then
+                local lock=Library.Toggles and Library.Toggles.OokiiWeaponLockEnabled
+                if not (lock and lock.Value) and now>=(S.V144EquipAt or 0) then
+                S.V144EquipAt=now+.22
+                pcall(f.EquipItem,f,__v144RequestedSlot)
+                end
+                escape(root,S.LastKnownTargetPos or root.Position,item)
+                return
+                end
+                if (__v144AttackMode=='All') and (CFG.Mode=='Nemesis Rage' or CFG.Mode=='Sleepy Rage') then
+                local sleepy=CFG.Mode=='Sleepy Rage'
+                local preference=sleepy and CFG.SleepyPreferred or CFG.NemesisPreferred
+                local attackMode=sleepy and CFG.SleepyAttackMode or CFG.NemesisAttackMode
+                local preferred=({Primary=1,Secondary=2,Melee=3})[preference] or 1
+                if attackMode=='Melee' then preferred=3
+                elseif attackMode=='Gun' and preferred==3 then preferred=1 end
+                local lock=Library.Toggles and Library.Toggles.OokiiWeaponLockEnabled
+                if not (lock and lock.Value) and (not item or tonumber(getSlot(item))~=preferred) and now>=(S.NemesisEquipAt or 0) then
+                S.NemesisEquipAt=now+.75
+                pcall(f.EquipItem,f,preferred)
+                return
+                end
+                if now<(S.NemesisReadyAt or 0) then return end
+                end
+                if CFG.Mode=='Elisium Rage' then
+                if not elisiumMatch(f) then clearPosition();S.ElisiumStatus='lobby...';return end
+                if elisiumMedkit(f,item,now) or elisiumWeapon(f,item,now) or elisiumReload(item,now) then
+                escape(root,S.LastKnownTargetPos or root.Position,item);return
+                end
+                end
+                if not item then
+                S.ApproachTarget=nil;S.ApproachItem=nil;S.ApproachCharacter=nil;S.ApproachUntil=nil;S.ApproachPosition=nil
+                S.StartItem=nil;S.StartTarget=nil;S.StartCharacter=nil
+                resetVoidPhase();setRepRoot(nil,nil)
+                if S.Spoofer then S.Spoofer:Restore();S.Spoofer.pos=nil end
+                return
+                end
+                if __v144AttackMode=='All' and CFG.Mode=='Kiciahook Rage' and kiciaWeapon(f,item,now) then
+                S.StartItem=nil;S.StartTarget=nil;S.StartCharacter=nil;S.KiciaKnifeUntil=nil;S.KiciaKnifeReady=nil
+                escape(root,S.LastKnownTargetPos or root.Position,item);return
+                end
+                if isUtility(item) then
+                S.StartItem=nil;S.StartTarget=nil;S.StartCharacter=nil
+                updateVoidPhase(now,item,nil)
+                local run=S.RunnerState
+                local waiting=CFG.Runner and run and runnerWaiting(run.Target)
+                S.Target=nil;S.AttackHoldUntil=0;S.PosSetFrame=false;S.WasBlocked=true
+                escape(root,root.Position,item,waiting);return
+                end
+                if CFG.Mode=='Kiciahook Rage' and not isMelee(item) then
+                local ammo=phaseAmmo(item)
+                local reloading=false
+                pcall(function() reloading=item.ViewModel and item.ViewModel:IsAnimationPlaying('Reload') end)
+                if reloading or (ammo and ammo<=0) then
+                if not reloading and (CFG.Mode~='Kiciahook Rage' or (kiciaReserve(item) or 1)>0) and now-(S.ModeReloadAt or -math.huge)>.35 then
+                S.ModeReloadAt=now
+                withIdentity(2,function() item:Input('StartReloading') end)
+                end
+                escape(root,S.LastKnownTargetPos or root.Position,item);return
+                end
+                end
+                local target=resolveTarget(item)
+                if CFG.Mode=='Elisium Rage' then S.ElisiumStatus=target and 'attacking...' or 'no target...' end
+                if not target then
+                resetRunner();resetVoidPhase();S.StartItem=nil;S.StartTarget=nil;S.StartCharacter=nil
+                S.Target=nil;S.AttackHoldUntil=0;escape(root,S.LastKnownTargetPos or root.Position,item);return
+                end
+                if S.StartItem~=item or S.StartTarget~=target or S.StartCharacter~=target.Character then
+                S.StartItem=item;S.StartTarget=target;S.StartCharacter=target.Character
+                S.KiciaKnifeUntil=nil;S.KiciaKnifeReady=nil;S.ElisiumHitUntil=nil;S.ElisiumAttackCooldown=nil
+                S.ReacquireSample=nil;S.ReacquireUntil=nil;S.ReacquireHoldUntil=nil;S.ReacquireNext=nil
+                S.ApproachTarget=nil;S.ApproachItem=nil;S.ApproachCharacter=nil;S.ApproachUntil=nil;S.ApproachPosition=nil
+                S.AttackEpoch=(S.AttackEpoch or 0)+1
+                S.PosSetFrame=false;S.PosSetAt=0;S.LastFire=0;S.AttackHoldUntil=0
+                resetVoidPhase()
+                end
+                if runnerWaiting(target) then
+                S.Target=target
+                local targetRoot=target.Character and target.Character:FindFirstChild('HumanoidRootPart')
+                if targetRoot then S.LastKnownTargetPos=targetRoot.Position end
+                escape(root,S.LastKnownTargetPos or root.Position,item,true);return
+                end
+                local c=target.Character;local r=c and c:FindFirstChild('HumanoidRootPart')
+                local chainsaw=isChainsaw(item)
+                local hit=chainsaw and chainsawHitbox(c) or headHitbox(c)
+                if c and isMelee(item) then hit=hit or c:FindFirstChild('HitboxTorso') end
+                if not r or not hit or not hit:IsA('BasePart') then return end
+                if not isMelee(item) then
+                local rp,hp=r.Position,hit.Position
+                if not (rp.X==rp.X and rp.Y==rp.Y and rp.Z==rp.Z and hp.X==hp.X and hp.Y==hp.Y and hp.Z==hp.Z and math.abs(rp.X)<math.huge and math.abs(rp.Y)<math.huge and math.abs(rp.Z)<math.huge and math.abs(hp.X)<math.huge and math.abs(hp.Y)<math.huge and math.abs(hp.Z)<math.huge) then return end
+                local previous=S.ReacquireSample
+                local headOffset=r.CFrame:PointToObjectSpace(hp)
+                S.ReacquireSample={Character=c,Part=hit,RootPosition=rp,HeadPosition=hp,HeadOffset=headOffset,Time=now}
+                if previous and previous.Character==c and now-previous.Time<.5 then
+                local dt=math.max(now-previous.Time,.001)
+                local threshold=math.max(16,dt*180)
+                local jumped=previous.Part~=hit or (rp-previous.RootPosition).Magnitude>threshold or (hp-previous.HeadPosition).Magnitude>threshold
+                local poseChanged=previous.HeadOffset and (headOffset-previous.HeadOffset).Magnitude>math.max(.4,dt*8)
+                if poseChanged and not jumped and now>=(S.ReacquireNext or 0) then
+                S.ReacquireHoldUntil=math.max(S.ReacquireHoldUntil or 0,now+.10)
+                S.ReacquireNext=now+.40
+                end
+                if jumped and now>=(S.ReacquireNext or 0) then
+                local ping=.05;pcall(function() ping=LP:GetNetworkPing() end)
+                ping=type(ping)=='number' and ping==ping and math.clamp(ping,0,.25) or .05
+                S.ReacquireUntil=now+math.clamp(.016+ping*.35,.025,.09)
+                S.ReacquireHoldUntil=now+math.clamp(.12+ping,.15,.37)
+                S.ReacquireNext=now+.40
+                S.PosSetFrame=false;S.PosSetAt=0
+                if S.ApproachUntil and S.ApproachUntil>now then S.ApproachUntil=math.min(S.ApproachUntil,S.ReacquireUntil) end
+                end
+                end
+                end
+                updateVoidPhase(now,item,target)
+                if S.Target~=target then S.PosSetFrame=false;S.Target=target end
+                S.LastKnownTargetPos=r.Position
+                if CFG.VoidSpamEnabled and S.Phase=='void' then if CFG.Mode=='Elisium Rage' then S.ElisiumStatus='void hiding...' end;S.WasBlocked=false;S.AttackHoldUntil=0;escape(root,r.Position,item);return end
+                local isBlocked=blocked(c,item)
+                local shortyHoldActive=nameHas(item,'shorty') and now<math.max(S.ShortyRequestHoldUntil or 0,S.ShortyConfirmedHoldUntil or 0)
+                if isBlocked and not S.PhaseSettling and not S.PhaseAwaitingSecond and not shortyHoldActive and now>=S.AttackHoldUntil then S.WasBlocked=true;S.AttackHoldUntil=0;escape(root,r.Position,item);return end
+                if not isBlocked and S.WasBlocked then
+                S.WasBlocked=false;S.AttackHoldUntil=now+.1;S.LastFire=0;S.PosSetAt=0;S.PosSetFrame=false
+                if not (S.PhaseItem==item and S.PhaseTarget==target and S.PhaseAwaitingSecond) then resetVoidPhase();updateVoidPhase(now,item,target) end
+                end
+                if S.InEscape then S.PosSetFrame=false;S.PosSetAt=0 end
+                S.InEscape=false
+                if type(__ookiiTamatamaState.RealPositionClear)=='function' then __ookiiTamatamaState.RealPositionClear('Rage Void') end
+                setRepRoot(root,hit)
+                local knife=nameHas(item,'knife','dagger','shiv');local bow=nameHas(item,'bow');local cf,pos
+                __ookiiTamatamaState.ExternalRageBackstabTarget=knife and r or nil
+                local look=r.CFrame.LookVector
+                local flat=Vector3.new(look.X,0,look.Z)
+                flat=flat.Magnitude>0.001 and flat.Unit or Vector3.new(0,0,-1)
+                if CFG.Mode=='Elisium Rage' then
+                local above=elisiumAbove(target)
+                local enemy=elisiumFighter(target)
+                local enemyKnife=enemy and enemy.EquippedItem and enemy.EquippedItem.Name=='Knife'
+                if enemyKnife then
+                cf=hit.CFrame*CFrame.new(0,5,0)*CFrame.Angles(-math.pi/2,0,0)
+                pos=cf.Position
+                else
+                pos=hit.Position+Vector3.new(0,above and -.7 or -3.85,.05)
+                cf=above and (hit.CFrame+(pos-hit.Position)) or CFrame.lookAt(pos,hit.Position)
+                end
+                if S.LastWasKnife then restoreArms() end
+                elseif CFG.Mode=='Sleepy Rage' then
+                if S.LastWasKnife and not knife then restoreArms() end
+                local offset=isMelee(item) and Vector3.new(0,0,2.5) or Vector3.new(CFG.SleepyOffsetX,CFG.SleepyOffsetY,CFG.SleepyOffsetZ)
+                pos=(r.CFrame*CFrame.new(offset)).Position
+                cf=(pos-hit.Position).Magnitude>.001 and CFrame.lookAt(pos,hit.Position) or r.CFrame
+                if knife then
+                syncArms(LP.Character,c)
+                if now-S.LastSend>=.03 then S.LastSend=now;knifeFacing(r) end
+                end
+                elseif CFG.Mode=='Nemesis Rage' and not knife then
+                if S.LastWasKnife then restoreArms() end
+                if isMelee(item) then
+                pos=hit.Position-flat*1.2;cf=CFrame.lookAt(pos,hit.Position)
+                else
+                pos=hit.Position+Vector3.new(0,1.2,0)
+                cf=CFrame.lookAt(pos,hit.Position)
+                end
+                elseif CFG.Mode=='Kiciahook Rage' and not chainsaw then
+                if knife and now<(S.KiciaKnifeReady or 0) and now>=(S.KiciaKnifeUntil or 0) then
+                escape(root,r.Position,item);return
+                end
+                local below=kiciaShieldBelow(target)
+                pos=hit.Position+Vector3.new(0,below and -3.85 or -.7,.05)
+                cf=below and CFrame.lookAt(pos,hit.Position) or CFrame.lookAt(Vector3.zero,flat)+pos
+                if knife then
+                syncArms(LP.Character,c)
+                if now-S.LastSend>=.03 then S.LastSend=now;knifeFacing(r) end
+                elseif S.LastWasKnife then restoreArms() end
+                elseif knife then
+                pos=r.Position-flat*3;cf=CFrame.lookAt(Vector3.zero,flat)+pos
+                syncArms(LP.Character,c)
+                if now-S.LastSend>=.03 then S.LastSend=now;knifeFacing(r) end
+                else
+                if S.LastWasKnife then restoreArms() end
+                if chainsaw then
+                pos=hit.Position-flat*1.75;cf=CFrame.lookAt(pos,hit.Position)
+                elseif nameHas(item,'spear','lance','halberd') then local right=r.CFrame.RightVector;pos=r.Position-Vector3.new(right.X*5,0,right.Z*5);cf=CFrame.lookAt(pos,pos-look*10)
+                elseif isMelee(item) then pos=r.Position+Vector3.new(-look.X*1.2,-2,-look.Z*1.2);cf=CFrame.new(pos)*CFrame.Angles(math.pi/2,0,0)
+                elseif nameHas(item,'slingshot','sling shot') then pos=hit.Position+Vector3.new(0,4,0);cf=(CFrame.lookAt(Vector3.zero,flat)+pos)*CFrame.Angles(math.pi/2,0,0)
+                else pos=r.Position;cf=CFrame.lookAt(Vector3.zero,flat)+pos end
+                end
+                if not isMelee(item) and not CFG.RiotShield then
+                if CFG.Mode=='Illusionary Rage' then
+                pos=hit.Position+Vector3.new(0,1.8,0);cf=CFrame.lookAt(pos,hit.Position)
+                elseif CFG.Mode=='SwiftNoob Rage' then
+                pos=r.Position+Vector3.new(0,1,0);cf=CFrame.new(pos)
+                elseif CFG.Mode=='Original Rage' and not bow and not nameHas(item,'slingshot','sling shot') then
+                cf=CFrame.lookAt(pos,pos+Vector3.yAxis,flat)
+                end
+                end
+                if CFG.V2LegacyShieldOffset and CFG.RiotShield then -- v144: legacy shield offset disabled by default
+                local front=r.Position+flat*5
+                cf=cf+(front-pos)
+                pos=front
+                end
+                -- v144: exact target root position, same Y, update every heartbeat.
+                -- Head targeting is still handled in fire() and remains server-validated.
+                pos=r.Position
+                local headNow=headAimPosition(c,headHitbox(c) or hit,true) or hit.Position
+                local delta=headNow-pos
+                cf=delta.Magnitude>.0001 and CFrame.lookAt(pos,headNow) or r.CFrame
+                S.ApproachUntil=nil
+                local melee=isMelee(item)
+                local fastToggle=Library.Toggles and Library.Toggles[melee and 'OokiiTamatamaFastItems' or 'OokiiTamatamaRapidFire']
+                local fast=fastToggle and fastToggle.Value==true and item~=nil and not isUtility(item)
+                if fast and not melee then
+                local speedApi=__ookiiTamatamaState.RapidFire
+                fast=speedApi~=nil and speedApi.IsGun(item)
+                end
+                if S.SpeedItem~=item or S.FastAttack~=fast then
+                S.SpeedItem=item;S.FastAttack=fast;S.PosSetFrame=false
+                end
+                if S.ApproachTarget~=target or S.ApproachItem~=item or S.ApproachCharacter~=c then
+                S.ApproachTarget=target;S.ApproachItem=item;S.ApproachCharacter=c
+                S.ApproachUntil=nil
+                local origin=S.Spoofer.oldPos or root.CFrame
+                local distance=(pos-origin.Position).Magnitude
+                if distance>80 then
+                local ping=.05;pcall(function() ping=LP:GetNetworkPing() end)
+                ping=type(ping)=='number' and ping==ping and math.clamp(ping,0,.25) or .05
+                local delay=math.clamp(.033+ping+math.min(distance/8000,.05),.05,.28)
+                S.ApproachUntil=now+delay
+                if S.ReacquireUntil and now<S.ReacquireHoldUntil then S.ApproachUntil=math.min(S.ApproachUntil,math.max(now,S.ReacquireUntil)) end
+                if CFG.VoidSpamEnabled and S.Phase=='attack' and not S.PhaseSettling then
+                S.PhaseStart=math.max(S.PhaseStart or now,S.ApproachUntil)
+                end
+                end
+                end
+                S.ApproachPosition=pos
+                if not S.PosSetFrame then S.PosSetAt=now;S.PosSetFrame=true end
+                S.Spoofer:SetServer(cf);S.Spoofer:Beat()
+                if S.ApproachUntil and now<S.ApproachUntil then return end
+                if not melee and S.ReacquireUntil and now<S.ReacquireUntil then return end
+                if S.PhaseSettling or (isBlocked and S.PhaseAwaitingSecond) then return end
+                if not bow and now-S.PosSetAt<.02 then return end
+                local interval=(fast or CFG.Mode=='Elisium Rage') and .001 or (CFG.Mode=='Illusionary Rage' and CFG.ShootDelay or (bow and .1 or .03))
+                if not fast and CFG.Mode=='Original Rage' and nameHas(item,'shorty') then
+                local info=type(item.Info)=='table' and item.Info or nil
+                local cooldown=info and tonumber(info.ShootCooldown) or nil
+                if not cooldown or cooldown~=cooldown or cooldown<=0 or cooldown>5 then cooldown=.65 end
+                interval=math.max(interval,math.clamp(cooldown*.88,.32,1.1))
+                end
+                if now-S.LastFire>=interval then
+                S.LastFire=now
+                if not fast and not chainsaw and not nameHas(item,'shorty') then S.PosSetFrame=false end
+                local generation=S.Generation;local epoch=S.AttackEpoch;local function shot()
+                if not CFG.RagebotEnabled or generation~=S.Generation or epoch~=S.AttackEpoch or S.InEscape or S.Target~=target or not __ookiiTamatamaState.MovementAllowed(ID) or not (CFG.Mode=='Elisium Rage' and elisiumEligible(target,item) or CFG.Mode~='Elisium Rage' and attackable(target)) or (CFG.VoidSpamEnabled and S.Phase=='void') or not FC.LocalFighter or FC.LocalFighter.EquippedItem~=item then return end
+                if target.Character~=c or not r.Parent or (CFG.Runner and runnerWaiting(target)) then return end
+                local shotPos=pos
+                if melee and S.Spoofer and typeof(S.Spoofer.pos)=='CFrame' then shotPos=S.Spoofer.pos.Position end
+                local ok,result=pcall(fire,target,shotPos,knife)
+                if ok and result==true and CFG.Mode=='Kiciahook Rage' and knife and not S.KiciaKnifeUntil then
+                local stamp=os.clock();S.KiciaKnifeUntil=stamp+.625;S.KiciaKnifeReady=stamp+1.25
+                elseif ok and result==true and CFG.Mode=='Kiciahook Rage' and knife and os.clock()>=(S.KiciaKnifeReady or math.huge) then
+                local stamp=os.clock();S.KiciaKnifeUntil=stamp+.625;S.KiciaKnifeReady=stamp+1.25
+                end
+                if not ok and os.clock()-(S.LastShotWarning or -math.huge)>3 then
+                S.LastShotWarning=os.clock();warn('[Rage v2 shot] '..tostring(result))
+                end
+                end
+                if not melee or bow or fast or chainsaw then shot() else
+                local deadline=os.clock()+.06
+                S.SpinShotUntil=deadline
+                task.delay(.01,function()
+                local ok,err=pcall(shot)
+                if S.SpinShotUntil==deadline then S.SpinShotUntil=nil end
+                if not ok then warn('[Rage v2 shot] '..tostring(err)) end
+                end)
+                end
+                end
+                end
+                local function setEnabled(value)
+                value=value==true
+                if CFG.RagebotEnabled==value then return end
+                CFG.RagebotEnabled=value;S.Generation+=1
+                if S.Connection then S.Connection:Disconnect();S.Connection=nil end
+                if S.JumpConnection then S.JumpConnection:Disconnect();S.JumpConnection=nil end
+                stopVoidRestore()
+                clearPosition();table.clear(S.ReloadEnd)
+                if not value then return end
+                startVoidRestore()
+                S.JumpConnection=game:GetService('UserInputService').JumpRequest:Connect(function()
+                local toggle=Library.Toggles and Library.Toggles.OokiiPlayerInfiniteJump
+                if not CFG.RagebotEnabled or not toggle or not toggle.Value or not __ookiiTamatamaState.IsCurrent() or Library.Unloaded then return end
+                local root=S.Root
+                local character=LP.Character
+                local hum=character and character:FindFirstChildOfClass('Humanoid')
+                if not root or not root.Parent or not character or not root:IsDescendantOf(character) or not hum or hum.Health<=0 or hum.Sit or hum.PlatformStand then return end
+                if __ookiiTamatamaState.FlightActive and __ookiiTamatamaState.FlightActive(root) then return end
+                S.JumpRoot=root;S.JumpUntil=os.clock()+.18
+                end)
+                local tp=Library.Toggles and Library.Toggles.TargetStickEnabled
+                if tp and tp.Value then tp:SetValue(false) end
+                __ookiiTamatamaState.ClaimMovement(ID)
+                local token=S.Generation
+                task.spawn(function()
+                while CFG.RagebotEnabled and S.Generation==token and __ookiiTamatamaState.IsCurrent() do
+                local ok,ready=pcall(resolve)
+                if ok and ready then break end
+                task.wait(.12)
+                end
+                if not CFG.RagebotEnabled or S.Generation~=token or not __ookiiTamatamaState.IsCurrent() then return end
+                S.Connection=RunService.Heartbeat:Connect(function()
+                if S.Busy then return end;S.Busy=true
+                local ok,err=pcall(update);S.Busy=false
+                if not ok then if os.clock()-(S.LastWarning or -math.huge)>5 then S.LastWarning=os.clock();warn('[Rage v2] '..tostring(err)) end end
+                end)
+                end)
+                end
+                local group=__analPanel
+                local selectedMode=CFG.Mode
+                local activeMode=nil
+                local switching=false
+                local modeIds={['Original Rage']='OokiiOriginalRageEnabled',['Illusionary Rage']='OokiiIlluRageEnabled',['Elisium Rage']='OokiiElisiumRageEnabled',['SwiftNoob Rage']='OokiiSwiftRageEnabled',['Kiciahook Rage']='OokiiKiciaRageEnabled',['Nemesis Rage']='OokiiNemesisRageEnabled',['Sleepy Rage']='OokiiSleepyRageEnabled'}
+                __ookiiTamatamaState.RageModeToggleIds=modeIds
+                local function setControl(id,value)
+                local control=Library.Toggles and Library.Toggles[id]
+                if control and control.Value~=value then control:SetValue(value) end
+                end
+                local function setModeEnabled(mode,value)
+                if switching or not Profiles[mode] then return end
+                value=value==true
+                if not value and activeMode~=mode then return end
+                if value and activeMode==mode then return end
+                switching=true
+                local ok,err=pcall(function()
+                S.PauseQueued=false
+                if activeMode or CFG.RagebotEnabled then setEnabled(false) end
+                activeMode=nil
+                for _,other in ipairs(ModeKeys) do
+                if other~=mode or not value then setControl(modeIds[other],false) end
+                end
+                if value then
+                CFG.Mode=mode
+                S.NemesisEquipAt=0;S.NemesisReadyAt=mode=='Nemesis Rage' and os.clock()+CFG.NemesisHitDelay or 0
+                S.LastFire=0;S.LastSend=0
+                activeMode=mode
+                setControl(modeIds[mode],true)
+                setEnabled(true)
+                else
+                CFG.Mode=selectedMode
+                if __ookiiTamatamaState.MovementOwner==ID then __ookiiTamatamaState.MovementOwner=nil end
+                end
+                setControl(ID,activeMode~=nil)
+                end)
+                switching=false
+                if not ok then warn('[Ookii Rage Mode] '..tostring(err)) end
+                end
+                -- v144: exclusive attack mode toggles: tap the active one again -> None.
+                -- Separate toggle IDs avoid the standard dropdown's non-repeat callback.
+                do
+                local keys={'Primary','Secondary','Melee','All'}
+                local busy=false
+                local function choose(mode)
+                if busy then return end
+                local nextMode=mode
+                if __v144AttackMode==mode then nextMode='None' end
+                __v144AttackMode=nextMode
+                busy=true
+                for _,key in ipairs(keys) do
+                local toggle=Library.Toggles and Library.Toggles['OokiiRageV2Attack'..key]
+                if toggle and toggle.Value~=(nextMode==key) then
+                pcall(function() toggle:SetValue(nextMode==key) end)
+                end
+                end
+                busy=false
+                S.AttackEpoch=(S.AttackEpoch or 0)+1
+                S.StartItem=nil;S.StartTarget=nil;S.StartCharacter=nil
+                S.ApproachTarget=nil;S.ApproachUntil=nil
+                S.PosSetFrame=false;S.LastFire=0
+                end
+                group:AddLabel('Attack Mode (none = void only)')
+                for _,key in ipairs(keys) do
+                local mode=key
+                group:AddToggle('OokiiRageV2Attack'..mode,{Text=mode,Default=false,Callback=function(on)
+                if busy then return end
+                if on then choose(mode)
+                elseif __v144AttackMode==mode then choose(mode) end
+                end})
+                end
+                end
+                group:AddDropdown('OokiiRageImplementation',{Text='Rage Mode',Values=ModeKeys,Default='Original Rage',AllowNull=false,Callback=function(v)
+                if type(v)=='table' then v=v[1] end
+                if not Profiles[v] then return end
+                selectedMode=v
+                if not activeMode then CFG.Mode=v end
+                end})
+                group:AddToggle(ID,{Text='Ragebot',Default=false,Visible=false,Callback=function(v)
+                if switching then return end
+                if v then setModeEnabled(activeMode or selectedMode,true)
+                elseif activeMode then setModeEnabled(activeMode,false) end
+                end})
+                -- v143: native v2 pane owns its UI; no duplicate Yokai records to remove.
+                for _,mode in ipairs(ModeKeys) do
+                local name=mode
+                local box=group:AddDependencyBox()
+                box:AddToggle(modeIds[name],{Text='Ragebot',Default=false,Callback=function(v) setModeEnabled(name,v) end})
+                box:SetupDependencies({{Library.Options.OokiiRageImplementation,name}})
+                end
+                do
+                (function()
+                local cfg={Enabled=false,X=0,Y=40,Font='Code',Size=10,RageColor=Color3.new(1,1,1),SeparatorColor=Color3.new(1,1,1),TargetColor=Color3.new(1,1,1)}
+                local gui,label,connection
+                local fonts={Code=Enum.Font.Code,Arial=Enum.Font.Arial,Gotham=Enum.Font.Gotham,SourceSans=Enum.Font.SourceSans}
+                local function escapeText(value)
+                return (tostring(value):gsub('&','&amp;'):gsub('<','&lt;'):gsub('>','&gt;'):gsub('"','&quot;'):gsub("'",'&apos;'))
+                end
+                local function cleanup()
+                if connection then connection:Disconnect();connection=nil end
+                if gui then gui:Destroy();gui=nil;label=nil end
+                end
+                local function updateIndicator()
+                if not label then return end
+                local visible=cfg.Enabled and CFG.RagebotEnabled and __ookiiTamatamaState.IsCurrent() and not Library.Unloaded
+                if label.Visible~=visible then label.Visible=visible end
+                if not visible then return end
+                local status='idle...'
+                local target=S.Target
+                if CFG.Mode=='Elisium Rage' and S.ElisiumStatus and S.ElisiumStatus~='' then status=S.ElisiumStatus
+                elseif S.RunnerState and S.RunnerState.Waiting then status='runner'
+                elseif S.InEscape or (CFG.VoidSpamEnabled and S.Phase=='void') then status='void'
+                elseif target then status='attacking' end
+                local name=target and target.Parent and (target.DisplayName~='' and target.DisplayName or target.Name) or 'none'
+                local pos=UDim2.new(.5,cfg.X,.5,cfg.Y)
+                if label.Position~=pos then label.Position=pos end
+                local font=fonts[cfg.Font] or Enum.Font.Code
+                if label.Font~=font then label.Font=font end
+                if label.TextSize~=cfg.Size then label.TextSize=cfg.Size end
+                local text=string.format("<font color='#%s'>ragebot</font><font color='#%s'>: </font><font color='#%s'>%s | %s</font>",cfg.RageColor:ToHex(),cfg.SeparatorColor:ToHex(),cfg.TargetColor:ToHex(),escapeText(status),escapeText(name))
+                if label.Text~=text then label.Text=text end
+                end
+                local function enable(v)
+                cfg.Enabled=v==true
+                if not cfg.Enabled then cleanup();return end
+                if gui then return end
+                gui=Instance.new('ScreenGui');gui.Name='OokiiRagebotIndicator';gui.IgnoreGuiInset=true;gui.ResetOnSpawn=false;gui.DisplayOrder=999
+                local parent
+                if type(gethui)=='function' then pcall(function() parent=gethui() end) end
+                if not parent then pcall(function() parent=game:GetService('CoreGui') end) end
+                gui.Parent=parent or LP:WaitForChild('PlayerGui')
+                label=Instance.new('TextLabel');label.Name='RagebotStatus';label.BackgroundTransparency=1;label.BorderSizePixel=0
+                label.Size=UDim2.fromOffset(0,0);label.AutomaticSize=Enum.AutomaticSize.XY;label.AnchorPoint=Vector2.new(.5,.5)
+                label.TextColor3=Color3.new(1,1,1);label.TextStrokeColor3=Color3.fromRGB(12,5,10);label.TextStrokeTransparency=.35
+                label.TextXAlignment=Enum.TextXAlignment.Center;label.TextYAlignment=Enum.TextYAlignment.Center;label.RichText=true;label.Visible=false;label.Parent=gui
+                connection=RunService.RenderStepped:Connect(updateIndicator);updateIndicator()
+                end
+                local panel=Tabs.Visual:AddGroupbox({Name='Ragebot Indicator',Side='Right'})
+                panel:AddToggle('OokiiRageIndicator',{Text='Ragebot Indicator',Default=false,Callback=enable})
+                panel:AddLabel('Ragebot Color'):AddColorPicker('OokiiRageIndicatorColor',{Title='Ragebot Color',Default=cfg.RageColor,Callback=function(v) cfg.RageColor=v end})
+                panel:AddLabel('Separator Color'):AddColorPicker('OokiiRageIndicatorSeparator',{Title='Separator Color',Default=cfg.SeparatorColor,Callback=function(v) cfg.SeparatorColor=v end})
+                panel:AddLabel('Target Color'):AddColorPicker('OokiiRageIndicatorTarget',{Title='Target Color',Default=cfg.TargetColor,Callback=function(v) cfg.TargetColor=v end})
+                panel:AddDropdown('OokiiRageIndicatorFont',{Text='Font',Values={'Code','Arial','Gotham','SourceSans'},Default='Code',AllowNull=false,Callback=function(v) if fonts[v] then cfg.Font=v end end})
+                panel:AddSlider('OokiiRageIndicatorSize',{Text='Text Size',Default=10,Min=8,Max=30,Rounding=0,Callback=function(v) cfg.Size=v end})
+                panel:AddSlider('OokiiRageIndicatorX',{Text='Offset X',Default=0,Min=-500,Max=500,Rounding=0,Callback=function(v) cfg.X=v end})
+                panel:AddSlider('OokiiRageIndicatorY',{Text='Offset Y',Default=40,Min=-500,Max=500,Rounding=0,Callback=function(v) cfg.Y=v end})
+                __ookiiTamatamaState.RuntimeCleanups.RageIndicatorStop=function() cfg.Enabled=false;cleanup() end
+                end)()
+                end
+                local originalBox=group:AddDependencyBox()
+                originalBox:AddToggle('OokiiRageShotMode',{Text='Shot Mode',Default=false,Callback=function(v) Profiles['Original Rage'].ShotMode=v==true end})
+                originalBox:AddToggle('OokiiRageRunner',{Text='Runner',Default=false,Callback=function(v)
+                local enabled=v==true
+                if Profiles['Original Rage'].Runner==enabled then return end
+                Profiles['Original Rage'].Runner=enabled
+                if CFG.Mode~='Original Rage' then return end
+                resetRunner()
+                S.AttackEpoch=(S.AttackEpoch or 0)+1
+                S.PosSetFrame=false;S.PosSetAt=0;S.AttackHoldUntil=0;S.WasBlocked=false
+                resetVoidPhase()
+                end})
+                originalBox:AddToggle('OokiiRageRiotShield',{Text='Riot Shield',Default=false,Callback=function(v)
+                local enabled=v==true
+                if Profiles['Original Rage'].RiotShield==enabled then return end
+                Profiles['Original Rage'].RiotShield=enabled
+                if CFG.Mode~='Original Rage' then return end
+                S.PosSetFrame=false;S.PosSetAt=0;S.AttackEpoch=(S.AttackEpoch or 0)+1
+                S.ApproachTarget=nil;S.ApproachItem=nil;S.ApproachCharacter=nil;S.ApproachUntil=nil;S.ApproachPosition=nil
+                end})
+                originalBox:AddToggle('OokiiRageV2VoidSpam',{Text='Void Spam',Default=false,Callback=function(v) Profiles['Original Rage'].VoidSpamEnabled=v==true;if CFG.Mode=='Original Rage' then resetVoidPhase() end end})
+                originalBox:AddSlider('OokiiRageV2AttackTime',{Text='Attack Time',Default=.1,Min=.01,Max=2,Rounding=2,Callback=function(v) Profiles['Original Rage'].AttackTime=tonumber(v) or .1 end})
+                originalBox:AddSlider('OokiiRageV2VoidTime',{Text='Void Spam Time',Default=.25,Min=.01,Max=2,Rounding=2,Callback=function(v) Profiles['Original Rage'].VoidSpamTime=tonumber(v) or .25 end})
+                originalBox:SetupDependencies({{Library.Options.OokiiRageImplementation,'Original Rage'}})
+                do
+                local function addMode(mode,prefix,attackText,hideText,minimum,maximum,rounding)
+                local box=group:AddDependencyBox()
+                local profile=Profiles[mode]
+                box:AddLabel(mode..' Settings')
+                box:AddToggle(prefix..'VoidSpam',{Text='Void Spam',Default=profile.VoidSpamEnabled,Callback=function(v)
+                profile.VoidSpamEnabled=v==true
+                if CFG.Mode==mode then resetVoidPhase() end
+                end})
+                box:AddSlider(prefix..'AttackTime',{Text=attackText,Default=profile.AttackTime,Min=minimum,Max=2,Rounding=rounding,Callback=function(v) profile.AttackTime=tonumber(v) or profile.AttackTime end})
+                box:AddSlider(prefix..'HideTime',{Text=hideText,Default=profile.VoidSpamTime,Min=minimum,Max=maximum,Rounding=rounding,Callback=function(v) profile.VoidSpamTime=tonumber(v) or profile.VoidSpamTime end})
+                return box,profile
+                end
+                local illu,ip=addMode('Illusionary Rage','OokiiIlluRage','Attack Duration','Hide Duration',.01,2,2)
+                illu:AddSlider('OokiiIlluRageFOV',{Text='FOV Radius',Default=ip.FOVRadius,Min=1,Max=179,Rounding=0,Callback=function(v) ip.FOVRadius=tonumber(v) or 120 end})
+                illu:AddSlider('OokiiIlluRageMaxDistance',{Text='Max Distance',Default=ip.MaxDistance,Min=0,Max=2000,Rounding=0,Callback=function(v) ip.MaxDistance=tonumber(v) or 500 end})
+                illu:AddToggle('OokiiIlluRageWallCheck',{Text='Wall Check',Default=ip.WallCheck,Callback=function(v) ip.WallCheck=v==true end})
+                illu:AddSlider('OokiiIlluRageShootDelay',{Text='Shoot Delay',Default=ip.ShootDelay,Min=.01,Max=2,Rounding=2,Callback=function(v) ip.ShootDelay=tonumber(v) or .15 end})
+                illu:SetupDependencies({{Library.Options.OokiiRageImplementation,'Illusionary Rage'}})
+                local eli=addMode('Elisium Rage','OokiiElisiumRage','attack seconds','hide seconds',.01,5,2)
+                eli:SetupDependencies({{Library.Options.OokiiRageImplementation,'Elisium Rage'}})
+                local swift=addMode('SwiftNoob Rage','OokiiSwiftRage','Void Attack (s)','Void Hide (s)',.1,2,1)
+                swift:SetupDependencies({{Library.Options.OokiiRageImplementation,'SwiftNoob Rage'}})
+                local kicia,kp=addMode('Kiciahook Rage','OokiiKiciaRage','Attack Time','Void Spam Time',.01,2,2)
+                kicia:AddToggle('OokiiKiciaRageOrigin',{Text='Character Origin',Default=kp.CharacterOrigin,Callback=function(v) kp.CharacterOrigin=v==true end})
+                kicia:AddSlider('OokiiKiciaRageRadius',{Text='Base Radius',Default=kp.BaseRadius,Min=5,Max=100000000,Rounding=0,Callback=function(v) kp.BaseRadius=tonumber(v) or 100 end})
+                kicia:AddSlider('OokiiKiciaRageRandomFactor',{Text='Random Factor',Default=kp.RandomRange,Min=0,Max=1,Rounding=1,Callback=function(v) kp.RandomRange=tonumber(v) or .5 end})
+                kicia:AddSlider('OokiiKiciaRageOffset',{Text='Offset',Default=kp.TranslocateOffset,Min=-5,Max=5,Rounding=1,Callback=function(v) kp.TranslocateOffset=tonumber(v) or -5 end})
+                kicia:SetupDependencies({{Library.Options.OokiiRageImplementation,'Kiciahook Rage'}})
+                local nem=group:AddDependencyBox()
+                local np=Profiles['Nemesis Rage']
+                nem:AddLabel('Nemesis Rage Settings')
+                nem:AddToggle('OokiiNemesisVoidSpam',{Text='Void Spam',Default=false,Callback=function(v) np.VoidSpamEnabled=v==true;if CFG.Mode=='Nemesis Rage' then resetVoidPhase() end end})
+                nem:AddSlider('OokiiNemesisVoidStrength',{Text='Void Strength',Default=32,Min=8,Max=55,Rounding=0,Callback=function(v) np.NemesisStrength=tonumber(v) or 32 end})
+                nem:AddSlider('OokiiNemesisVoidHide',{Text='Void Hide',Default=.08,Min=.02,Max=.5,Rounding=2,Callback=function(v) np.VoidSpamTime=tonumber(v) or .08 end})
+                nem:AddSlider('OokiiNemesisHitDelay',{Text='Hit Delay',Default=.05,Min=.05,Max=2,Rounding=2,Callback=function(v) np.NemesisHitDelay=tonumber(v) or .05;if CFG.Mode=='Nemesis Rage' and CFG.RagebotEnabled then S.NemesisReadyAt=os.clock()+np.NemesisHitDelay end end})
+                nem:AddDropdown('OokiiNemesisAttackMode',{Text='Attack Mode',Values={'Gun','Melee','Any'},Default='Gun',AllowNull=false,Callback=function(v) if type(v)=='table' then v=v[1] end;if v=='Gun' or v=='Melee' or v=='Any' then np.NemesisAttackMode=v end end})
+                nem:AddDropdown('OokiiNemesisPreferred',{Text='Preferred Weapon',Values={'Primary','Secondary','Melee'},Default='Primary',AllowNull=false,Callback=function(v) if type(v)=='table' then v=v[1] end;if v=='Primary' or v=='Secondary' or v=='Melee' then np.NemesisPreferred=v end end})
+                nem:SetupDependencies({{Library.Options.OokiiRageImplementation,'Nemesis Rage'}})
+                local sleepy,sp=addMode('Sleepy Rage','OokiiSleepyRage','Attack Time','Hide Time',.01,1,2)
+                sleepy:AddDropdown('OokiiSleepyAttackMode',{Text='Attack Mode',Values={'Gun','Melee','All'},Default='Gun',AllowNull=false,Callback=function(v) if type(v)=='table' then v=v[1] end;if v=='Gun' or v=='Melee' or v=='All' then sp.SleepyAttackMode=v end end})
+                sleepy:AddDropdown('OokiiSleepyPreferred',{Text='Preferred Weapon',Values={'Primary','Secondary','Melee'},Default='Primary',AllowNull=false,Callback=function(v) if type(v)=='table' then v=v[1] end;if v=='Primary' or v=='Secondary' or v=='Melee' then sp.SleepyPreferred=v end end})
+                for _,axis in ipairs({'X','Y','Z'}) do
+                local key='SleepyOffset'..axis
+                sleepy:AddSlider('OokiiSleepyOffset'..axis,{Text='Teleport Offset '..axis,Default=sp[key],Min=-25,Max=25,Rounding=0,Callback=function(v) sp[key]=tonumber(v) or sp[key] end})
+                end
+                sleepy:SetupDependencies({{Library.Options.OokiiRageImplementation,'Sleepy Rage'}})
+                end
+                do
+                local randomLabel='Random'
+                S.TargetListConnections={}
+                local function playerValues(exclude)
+                local values,counts,entries={randomLabel},{},{}
+                S.PlayerLabels={};S.UserLabels={}
+                for _,player in ipairs(__ookiiTamatamaState.PlayerCache.Get()) do
+                if player~=LP and player~=exclude then
+                local display=player.DisplayName~='' and player.DisplayName or player.Name
+                counts[display:lower()]=(counts[display:lower()] or 0)+1
+                entries[#entries+1]={Player=player,Display=display}
+                end
+                end
+                table.sort(entries,function(a,b)
+                local x,y=a.Display:lower(),b.Display:lower()
+                if x==y then return a.Player.UserId<b.Player.UserId end
+                return x<y
+                end)
+                for _,entry in ipairs(entries) do
+                local player,display=entry.Player,entry.Display
+                local label=display
+                if counts[display:lower()]>1 or display:lower()==randomLabel:lower() then label=display..' (@'..player.Name..')' end
+                if S.PlayerLabels[label] then label=label..' ['..tostring(player.UserId)..']' end
+                S.PlayerLabels[label]=player;S.UserLabels[player.UserId]=label
+                values[#values+1]=label
+                end
+                return values
+                end
+                local function selectUser(userId)
+                if S.SelectedUserId==userId then return end
+                S.SelectedUserId=userId
+                resetRunner()
+                S.Target=nil;S.LastKnownTargetPos=nil;S.PosSetFrame=false;S.PosSetAt=0
+                S.AttackHoldUntil=0;S.AttackEpoch=(S.AttackEpoch or 0)+1
+                end
+                S.TargetPicker=group:AddDropdown('OokiiRageTargetPlayer',{
+                Text='Player',Values=playerValues(),Default=randomLabel,AllowNull=false,
+                Callback=function(value)
+                if S.TargetListRefreshing then return end
+                if type(value)=='table' then value=value[1] end
+                local player=S.PlayerLabels[value or randomLabel]
+                selectUser(player and player.UserId or nil)
+                end
+                })
+                local function refreshPlayers(exclude)
+                if Library.Unloaded or not __ookiiTamatamaState.IsCurrent() or not S.TargetPicker then return end
+                local previous=S.SelectedUserId
+                local values=playerValues(exclude)
+                local selected=previous and S.UserLabels[previous]
+                S.TargetListRefreshing=true
+                local ok,err=pcall(function()
+                S.TargetPicker:SetValues(values)
+                if S.TargetPicker.Value~=(selected or randomLabel) then S.TargetPicker:SetValue(selected or randomLabel) end
+                end)
+                S.TargetListRefreshing=false
+                if not ok then warn('[Rage Player] '..tostring(err));return end
+                selectUser(selected and previous or nil)
+                end
+                S.TargetListConnections[1]=Players.PlayerAdded:Connect(function() task.defer(refreshPlayers) end)
+                S.TargetListConnections[2]=Players.PlayerRemoving:Connect(function(player) task.defer(refreshPlayers,player) end)
+                end
+                do
+                local function voidPicker(mode,id,values)
+                local profile=Profiles[mode]
+                local box=group:AddDependencyBox()
+                box:AddDropdown(id,{Text='Void / Evasion Mode',Values=values,Default=profile.EvasionMode,AllowNull=false,Callback=function(v)
+                if type(v)=='table' then v=v[1] end
+                if table.find(values,v) then profile.EvasionMode=v;if CFG.Mode==mode then resetVoidPhase() end end
+                end})
+                box:SetupDependencies({{Library.Options.OokiiRageImplementation,mode}})
+                end
+                voidPicker('Original Rage','OokiiOriginalVoidMode',{'God Mode'})
+                voidPicker('Illusionary Rage','OokiiIllusionaryVoidMode',{'Illusionary Void (fallback)','God Mode'})
+                voidPicker('Elisium Rage','OokiiElisiumVoidMode',{'void','random pos','underground','God Mode'})
+                voidPicker('SwiftNoob Rage','OokiiSwiftVoidMode',{'SwiftNoob Void','God Mode'})
+                voidPicker('Kiciahook Rage','OokiiKiciaVoidMode',{'Random','Translocate','ProjectileBreaker','God Mode'})
+                voidPicker('Nemesis Rage','OokiiNemesisVoidMode',{'Nemesis Void','God Mode'})
+                voidPicker('Sleepy Rage','OokiiSleepyVoidMode',{'Aggressive','Subterranean','Adaptive','Legit','God Mode'})
+                local depth=group:AddDependencyBox()
+                depth:AddSlider('OokiiElisiumUndergroundDepth',{Text='Underground Depth',Default=10,Min=5,Max=14,Rounding=0,Callback=function(v) Profiles['Elisium Rage'].UndergroundDepth=tonumber(v) or 10 end})
+                depth:SetupDependencies({{Library.Options.OokiiRageImplementation,'Elisium Rage'},{Library.Options.OokiiElisiumVoidMode,'underground'}})
+                end
+                S.PauseInput=game:GetService('UserInputService').InputBegan:Connect(function(input,processed)
+                if processed or input.KeyCode~=Enum.KeyCode.N or not __ookiiTamatamaState.IsCurrent() or Library.Unloaded then return end
+                if game:GetService('UserInputService'):GetFocusedTextBox() then return end
+                if __ookiiTamatamaState.Runtime.State~='running' or S.PauseQueued then return end
+                local toggle=Library.Toggles and Library.Toggles[ID]
+                if not toggle or toggle.Value~=true then return end
+                local now=os.clock()
+                if now-(S.LastPauseInput or -math.huge)<.25 then return end
+                S.LastPauseInput=now
+                S.PauseQueued=true
+                local requestedState=not CFG.RagebotEnabled
+                task.defer(function()
+                local ok,err=pcall(function()
+                local deadline=os.clock()+.5
+                repeat
+                RunService.Heartbeat:Wait()
+                if not S.PauseQueued or not __ookiiTamatamaState.IsCurrent() or Library.Unloaded then return end
+                until not S.Busy or os.clock()>=deadline
+                if S.Busy or not toggle.Value or CFG.RagebotEnabled==requestedState then return end
+                setEnabled(requestedState)
+                end)
+                S.PauseQueued=false
+                if not ok then warn('[Ookii Tamatama] N key transition: '..tostring(err)) end
+                end)
+                end)
+                __ookiiTamatamaState.RuntimeCleanups.RageV2Stop=function()
+                S.PauseQueued=false
+                if S.PauseInput then S.PauseInput:Disconnect();S.PauseInput=nil end
+                for _,connection in ipairs(S.TargetListConnections or {}) do connection:Disconnect() end
+                S.TargetListConnections={};S.TargetPicker=nil
+                setEnabled(false);clearPosition()
+                end
+                end)()
+                end
+
             end)
-            if not ok then __v138Attached=false;warn('[Rage v2 UI] '..tostring(errorText)) end
+            if not ok then
+                __v143Installed=false
+                warn('[Anal.kill v2 install] '..tostring(err))
+                return
+            end
+            __v143RageStop=function()
+                for _,cleanup in pairs(__v143Runtime.RuntimeCleanups) do
+                    if type(cleanup)=='function' then pcall(cleanup) end
+                end
+            end
+        end
+        local function __v138AttachV2(name,tabbox)
+            if __v143Installed or type(tabbox)~='table' or type(tabbox.AddTab)~='function' then return end
+            if not ({ragebot=true,rage=true,['rage bot']=true})[tostring(name or ''):lower()] then return end
+            local panel=tabbox:AddTab('v2')
+            __v143InstallAnal(panel)
         end
         function tab:AddLeftGroupbox(value038)
             local shownName=type(value038)=='string' and value038:lower()=='name spoofer' and 'spoofer' or value038
