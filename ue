@@ -5416,32 +5416,53 @@ function Native.tab(captures)
             if ctrl and ctrl.Value~=nil then return ctrl.Value end
             return default
         end
+        -- v133: Loadout display follows the native saved value after config restoration.
+        -- v132: Loadout proxies must never reuse the native Config IDs.
+        -- The VM may register its actual option AFTER this visible dropdown appears.
         local function __modV66Bind(section,id,label,kind,values,default)
             local option=kind~='toggle'
             local reg=__modV66Registry(option)
-            local native=reg[id]
-            -- The original control may exist in Config's registry without a visible row.
-            -- In that case use a distinct UI ID, forwarding to the actual control.
-            local proxy=id..'_v66_visible'
-            if reg[proxy] then return end
-            local dest=native and proxy or id
-            -- v126: A visible Loadout dropdown is a proxy for the actual option.
-            -- Track explicit user choices separately from late Config initialization.
             local isLoadout=(kind=='dropdown' and type(id)=='string' and id:match('^auto_select_')~=nil)
-            local explicitChoice=nil
+            local native=reg[id]
+            local proxy=id..(isLoadout and '_v132_visible' or '_v66_visible')
+            local dest=(native or isLoadout) and proxy or id
+            if reg[dest] then return end
             local syncing=false
+            local pendingChoice=nil
+            local initial=__modV66Value(id,option,default)
+            local receivedChoice=false
+            local function nativeControl()
+                local current=__modV66Registry(option)
+                return type(current)=='table' and current[id] or nil
+            end
+            local function forward(value)
+                local target=nativeControl()
+                if not target or target==reg[dest] then return false end
+                if tostring(target.Value)==tostring(value) then return true end
+                if type(target.SetValue)=='function' then
+                    local ok=pcall(function() target:SetValue(value) end)
+                    if not ok then return false end
+                else
+                    target.Value=value
+                end
+                return tostring(target.Value)==tostring(value)
+            end
             local function apply(value)
                 if syncing then return end
-                if isLoadout then explicitChoice=tostring(value) end
-                if not native then return end -- the new direct-ID row owns the state
-                if type(native.SetValue)=='function' then
-                    pcall(function() native:SetValue(value) end)
-                else
-                    native.Value=value
+                -- The initial dropdown callback is not a user selection.
+                if isLoadout and not receivedChoice and tostring(value)==tostring(initial) then return end
+                receivedChoice=true
+                if dest~=id then
+                    if isLoadout then
+                        -- A user selection is sent immediately, not permanently pinned.
+                        -- Default/config callbacks can fire during initial UI build.
+                        pendingChoice=nativeControl() and tostring(value) or nil
+                    end
+                    if forward(value) then pendingChoice=nil end
                 end
             end
-            local opts={Text=label,Default=__modV66Value(id,option,default)}
-            if native then opts.Callback=apply end
+            local opts={Text=label,Default=initial}
+            if dest~=id then opts.Callback=apply end
             if kind=='toggle' then
                 section:AddToggle(dest,opts)
             else
@@ -5449,30 +5470,24 @@ function Native.tab(captures)
                 opts.AllowNull=false
                 section:AddDropdown(dest,opts)
             end
-            if not native then return end
+            if dest==id then return end
             local row=reg[dest]
             if not row then return end
-            -- Sync the visible row when Auto Load Config later applies the native value.
-            -- Keep checks cheap (four controls every 0.5 s); no writes unless changed.
             task.spawn(function()
-                local last=__modV66Value(id,option,default)
+                -- Config loads asynchronously. An explicit UI selection wins only
+                -- after the actual user changes the dropdown.
                 while typeof(capture13)=='Instance' and capture13.Parent do
-                    task.wait(0.5)
-                    local now=__modV66Value(id,option,default)
-                    if isLoadout and explicitChoice~=nil then
-                        -- Once changed by hand, don't let a delayed native Config or
-                        -- an obsolete default (e.g. Fists) silently replace Knife.
-                        if tostring(now)~=explicitChoice then
-                            if type(native.SetValue)=='function' then
-                                pcall(function() native:SetValue(explicitChoice) end)
-                            else
-                                native.Value=explicitChoice
-                            end
+                    task.wait(0.2)
+                    local target=nativeControl()
+                    if target and target~=row then
+                        -- The native option/config is authoritative for display.
+                        -- Retry an actual user choice only when the native option
+                        -- did not exist at the moment the visible row changed.
+                        if pendingChoice~=nil then
+                            if forward(pendingChoice) then pendingChoice=nil end
                         end
-                        last=explicitChoice
-                    elseif now~=last then
-                        last=now
-                        if row.Value~=now and type(row.SetValue)=='function' then
+                        local now=target.Value
+                        if now~=nil and tostring(row.Value)~=tostring(now) and type(row.SetValue)=='function' then
                             syncing=true
                             pcall(function() row:SetValue(now) end)
                             syncing=false
