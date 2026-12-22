@@ -5815,7 +5815,10 @@ function Native.tab(captures)
                 warn('[Mod v134 UI] AddLeftTabbox: '..tostring(box))
                 return nil
             end
-            return __modV130WrapAutomation(box)
+            -- v135: Do not decorate a native Tabbox inside the VM callback.
+            -- The wrapper queries Instance-backed page identity and, under
+            -- restricted executor capability, aborts the entire native UI build.
+            return box
         end
         function tab:AddRightTabbox(value044)
             local ok,box=pcall(function()
@@ -5825,7 +5828,10 @@ function Native.tab(captures)
                 warn('[Mod v134 UI] AddRightTabbox: '..tostring(box))
                 return nil
             end
-            return __modV130WrapAutomation(box)
+            -- v135: Do not decorate a native Tabbox inside the VM callback.
+            -- The wrapper queries Instance-backed page identity and, under
+            -- restricted executor capability, aborts the entire native UI build.
+            return box
         end
         function tab:Remove()
             table.clear(tab)
@@ -5853,42 +5859,10 @@ function Native.tab(captures)
         -- v131: The VM builds native Automation panes asynchronously. A fixed 2-second
         -- timeout raced this creation and sometimes produced a second Automation tabbox.
         -- Reconcile only after the VM has finished, and only once for this Misc tab.
-        if __modV66Misc() then
-            task.spawn(function()
-                local started=os.clock()
-                while typeof(capture13)=='Instance' and capture13.Parent
-                    and __modV61State.Status=='loading' and os.clock()-started<65 do
-                    task.wait(0.15)
-                end
-                if typeof(capture13)~='Instance' or not capture13.Parent then return end
-                if __modV61State.Status~='ready' then return end
-                -- Give deferred original UI builders time to complete before checking.
-                task.wait(0.6)
-                if not capture13.Parent then return end
-                local ok,err=pcall(function()
-                    local box=__modV130AutomationBox
-                    if not box then
-                        -- v134: Do not synthesize a new tabbox from a deferred VM
-                        -- callback. It could run without Instance capability and
-                        -- produce duplicate/half-built Automation sections.
-                        return
-                    end
-                    if not box or box.__v131Reconciled then return end
-                    box.__v131Reconciled=true
-                    local seen=box.__v130Seen or {}
-                    if not seen['auto queue'] then box:AddTab('auto queue',true) end
-                    if not seen['auto ban'] then box:AddTab('auto ban',false) end
-                    -- Final layout pass after the last pane has its rows.
-                    task.defer(function()
-                        if capture13.Parent then
-                            pcall(function() tab:Resize() end)
-                            __modRefreshLayout()
-                        end
-                    end)
-                end)
-                if not ok then warn('[Mod v131 Automation] '..tostring(err)) end
-            end)
-        end
+        -- v135: The delayed Automation reconciler is intentionally disabled.
+        -- It must not call AddTab/Resize from a deferred callback because
+        -- those operations can run without Instance access in restricted VMs.
+        -- The original Auto Queue / Auto Ban controls remain authoritative.
 
         capture01.TotalTabs = capture01.TotalTabs + 1
 
