@@ -5781,9 +5781,239 @@ function Native.tab(captures)
             end
             return group
         end
+        -- v138: independent imported-Rage adaptation from Anal_Kill_Triggerbot_Body_Fixed(10).
+        -- Preserve the legacy Rage controls and give v2 a separate, right-side panel.
+        local __v138Attached=false
+        local __v138State={Enabled=false,Mode='Original Rage',Target=nil,Generation=0,AttackTime=.12,MaximumRange=500,VoidSpam=false,Busy=false,LastAttack=0}
+        local __v138Modes={'Original Rage','Illusionary Rage','Elisium Rage','SwiftNoob Rage','Kiciahook Rage','Nemesis Rage','Sleepy Rage'}
+        local __v138Players=game:GetService('Players')
+        local __v138RunService=game:GetService('RunService')
+        local __v138Replicated=game:GetService('ReplicatedStorage')
+        local __v138LP=__v138Players.LocalPlayer
+        local __v138Fighter=nil
+        local __v138Enums=nil
+        local __v138Utility=nil
+        local __v138Remote=nil
+        local __v138Connection=nil
+        local __v138VisualConnection=nil
+        local __v138OriginalPose=nil
+        local __v138OriginalRoot=nil
+        local __v138CurrentPose=nil
+        local __v138LastError=0
+        local function __v138Resolve()
+            local scripts=__v138LP and __v138LP:FindFirstChild('PlayerScripts')
+            local controllers=scripts and scripts:FindFirstChild('Controllers')
+            local modules=__v138Replicated:FindFirstChild('Modules')
+            local function obtain(parent,name)
+                local instance=parent and parent:FindFirstChild(name)
+                if not instance then return nil end
+                local ok,result=pcall(require,instance)
+                return ok and result or nil
+            end
+            __v138Fighter=__v138Fighter or obtain(controllers,'FighterController')
+            __v138Enums=__v138Enums or obtain(modules,'EnumLibrary')
+            __v138Utility=__v138Utility or obtain(modules,'Utility')
+            local remotes=__v138Replicated:FindFirstChild('Remotes')
+            local replication=remotes and remotes:FindFirstChild('Replication')
+            local fighter=replication and replication:FindFirstChild('Fighter')
+            __v138Remote=fighter and fighter:FindFirstChild('UseItem')
+            if __v138Enums then pcall(function() __v138Enums:WaitForEnumBuilder() end) end
+            return __v138Fighter and __v138Enums and __v138Utility and __v138Remote
+        end
+        local function __v138Attackable(player)
+            if not player or player==__v138LP or player.Parent~=__v138Players then return false end
+            local character=player.Character
+            local hum=character and character:FindFirstChildOfClass('Humanoid')
+            local root=character and character:FindFirstChild('HumanoidRootPart')
+            if not hum or not root or hum.Health<=0 or not character:IsDescendantOf(workspace) then return false end
+            if character:FindFirstChildOfClass('ForceField') then return false end
+            local a,b=__v138LP:GetAttribute('TeamID'),player:GetAttribute('TeamID')
+            return a==nil or b==nil or a~=b
+        end
+        local function __v138Target(origin)
+            local best,bestScore=nil,math.huge
+            local camera=workspace.CurrentCamera
+            for _,player in ipairs(__v138Players:GetPlayers()) do
+                if __v138Attackable(player) then
+                    local c=player.Character
+                    local hit=c:FindFirstChild('HitboxHead') or c:FindFirstChild('Head') or c:FindFirstChild('HumanoidRootPart')
+                    local root=c:FindFirstChild('HumanoidRootPart')
+                    if hit and root then
+                        local d=(origin.Position-root.Position).Magnitude
+                        if d<=__v138State.MaximumRange then
+                            local score=d
+                            if (__v138State.Mode=='Illusionary Rage' or __v138State.Mode=='SwiftNoob Rage') and camera then
+                                local projected,visible=camera:WorldToViewportPoint(hit.Position)
+                                if visible then
+                                    local center=camera.ViewportSize/2
+                                    score=(Vector2.new(projected.X,projected.Y)-center).Magnitude
+                                else score=math.huge end
+                            end
+                            if score<bestScore then bestScore=score;best=player end
+                        end
+                    end
+                end
+            end
+            return best
+        end
+        local function __v138IsMelee(item)
+            local name=tostring(item and item.Name or ''):lower()
+            local slot=item and (item.Index or item.Slot)
+            return slot==3 or name:find('knife',1,true)~=nil or name:find('katana',1,true)~=nil
+                or name:find('dagger',1,true)~=nil or name:find('sword',1,true)~=nil
+                or name:find('fists',1,true)~=nil or name:find('scythe',1,true)~=nil
+                or name:find('maul',1,true)~=nil or name:find('spear',1,true)~=nil
+        end
+        local function __v138Restore()
+            if __v138OriginalRoot and __v138OriginalRoot.Parent and __v138OriginalPose then
+                pcall(function() __v138OriginalRoot.CFrame=__v138OriginalPose end)
+            end
+            __v138OriginalPose=nil;__v138OriginalRoot=nil;__v138CurrentPose=nil
+        end
+        local function __v138Fire(target,position,item,isKnife)
+            if not (__v138Remote and __v138Utility and __v138Enums and item and target and target.Character) then return end
+            local character=target.Character
+            local hit=character:FindFirstChild('HitboxHead') or character:FindFirstChild('Head')
+                or character:FindFirstChild('HitboxTorso') or character:FindFirstChild('HumanoidRootPart')
+            local targetRoot=character:FindFirstChild('HumanoidRootPart')
+            if not hit or not targetRoot then return end
+            local objectId=item:Get('ObjectID')
+            if not objectId then return end
+            local aim=hit.Position
+            local direction=aim-position
+            if direction.Magnitude<.001 then direction=targetRoot.CFrame.LookVector end
+            local dir=direction.Unit
+            local up=math.abs(dir:Dot(Vector3.yAxis))>.98 and Vector3.xAxis or Vector3.yAxis
+            local cf=CFrame.lookAt(Vector3.zero,dir,up)+position
+            local action=__v138Enums:ToEnum(isKnife and 'StartAiming' or 'StartShooting')
+            local encoded=__v138Utility.EncodeCFrame
+            if type(encoded)~='function' then return end
+            local data={[utf8.char(1)]={
+                [utf8.char(0)]=__v138Utility:EncodeCFrame(cf),
+                [utf8.char(1)]=__v138Utility:EncodeCFrame(cf),
+                [utf8.char(2)]=isKnife and targetRoot or hit,
+                [utf8.char(3)]=__v138Utility:EncodeCFrame(isKnife and CFrame.new() or CFrame.new(.43,.25,.42))
+            }}
+            if isKnife then
+                local ok,anim=pcall(function() return __v138Enums:ToEnum('HeavyAttackAnimation1') end)
+                if not ok then ok,anim=pcall(function() return __v138Enums:ToEnum('HeavyAttack1') end) end
+                if ok and anim then data[utf8.char(2)]=anim end
+            end
+            local getId=type(getthreadidentity)=='function' and getthreadidentity or nil
+            local oldId=nil
+            if getId then pcall(function() oldId=getId() end) end
+            if type(setthreadidentity)=='function' then pcall(setthreadidentity,2) end
+            local ok,errorText=pcall(function() __v138Remote:FireServer(objectId,action,data,nil) end)
+            if oldId~=nil and type(setthreadidentity)=='function' then pcall(setthreadidentity,oldId) end
+            if not ok and os.clock()-__v138LastError>4 then
+                __v138LastError=os.clock();warn('[Rage v2] '..tostring(errorText))
+            end
+        end
+        local function __v138Update()
+            __v138Restore()
+            if not __v138State.Enabled then return end
+            if not __v138Resolve() then return end
+            local fighter=__v138Fighter.LocalFighter
+            local root=fighter and fighter.Entity and fighter.Entity.RootPart
+            local item=fighter and fighter.EquippedItem
+            if not root or not root.Parent or not item then return end
+            local origin=root.CFrame
+            local target=__v138Target(origin)
+            __v138State.Target=target
+            if not target then return end
+            local c=target.Character
+            local tr=c and c:FindFirstChild('HumanoidRootPart')
+            local head=c and (c:FindFirstChild('HitboxHead') or c:FindFirstChild('Head'))
+            if not tr or not head then return end
+            local knife=tostring(item.Name or ''):lower():find('knife',1,true)~=nil
+            local melee=__v138IsMelee(item)
+            local look=tr.CFrame.LookVector
+            local flat=Vector3.new(look.X,0,look.Z)
+            flat=flat.Magnitude>.001 and flat.Unit or Vector3.new(0,0,-1)
+            local pos,pose
+            if knife then
+                pos=tr.Position-flat*3
+                pose=CFrame.lookAt(pos,tr.Position)
+            elseif __v138State.Mode=='Elisium Rage' then
+                pos=head.Position+Vector3.new(0,-3.85,.05)
+                pose=CFrame.lookAt(pos,head.Position)
+            elseif __v138State.Mode=='Sleepy Rage' then
+                pos=(tr.CFrame*CFrame.new(0,-7,-5)).Position
+                pose=CFrame.lookAt(pos,head.Position)
+            elseif __v138State.Mode=='Nemesis Rage' then
+                pos=head.Position+Vector3.new(0,1.2,0)
+                pose=CFrame.lookAt(pos,head.Position)
+            elseif __v138State.Mode=='Kiciahook Rage' then
+                pos=head.Position+Vector3.new(0,-.7,.05)
+                pose=CFrame.lookAt(pos,head.Position)
+            elseif melee then
+                pos=tr.Position-flat*1.5
+                pose=CFrame.lookAt(pos,head.Position)
+            elseif __v138State.Mode=='Illusionary Rage' then
+                pos=head.Position+Vector3.new(0,1.8,0)
+                pose=CFrame.lookAt(pos,head.Position)
+            else
+                pos=head.Position+Vector3.new(0,2.15,0)
+                pose=CFrame.lookAt(pos,head.Position)
+            end
+            -- Position is mirrored only for the simulation frame and restored in RenderStep.
+            __v138OriginalRoot=root;__v138OriginalPose=origin;__v138CurrentPose=pose
+            root.CFrame=pose
+            local now=os.clock()
+            local interval=math.max(.03,tonumber(__v138State.AttackTime) or .12)
+            if knife then interval=math.max(interval,.5) end
+            if now-__v138State.LastAttack>=interval then
+                __v138State.LastAttack=now
+                __v138Fire(target,pos,item,knife)
+            end
+        end
+        local function __v138SetEnabled(value)
+            value=value==true
+            if value==__v138State.Enabled then return end
+            __v138State.Enabled=value
+            __v138State.Generation+=1
+            if __v138Connection then __v138Connection:Disconnect();__v138Connection=nil end
+            if __v138VisualConnection then __v138VisualConnection:Disconnect();__v138VisualConnection=nil end
+            __v138Restore()
+            __v138State.Target=nil
+            if not value then return end
+            -- Mutually exclusive with the original Rage; do not modify its other settings.
+            local native=capture01.Toggles and capture01.Toggles.ragebot_enabled
+            if native and native.Value==true and type(native.SetValue)=='function' then
+                pcall(function() native:SetValue(false) end)
+            end
+            __v138VisualConnection=__v138RunService.RenderStepped:Connect(__v138Restore)
+            __v138Connection=__v138RunService.Heartbeat:Connect(function()
+                if __v138State.Busy then return end
+                __v138State.Busy=true
+                local ok,errorText=pcall(__v138Update)
+                __v138State.Busy=false
+                if not ok and os.clock()-__v138LastError>4 then
+                    __v138LastError=os.clock();warn('[Rage v2] '..tostring(errorText))
+                end
+            end)
+        end
+        local function __v138AttachV2(name)
+            if __v138Attached or tostring(name or ''):lower()~='ragebot' then return end
+            __v138Attached=true
+            local ok,errorText=pcall(function()
+                local panel=tab:AddGroupbox({Side=2,Name='v2'})
+                panel:AddToggle('mod_v138_rage_enabled',{Text='Rage v2',Default=false,Callback=__v138SetEnabled})
+                panel:AddDropdown('mod_v138_rage_mode',{Text='Rage Mode',Values=__v138Modes,
+                    Default='Original Rage',AllowNull=false,Callback=function(v)
+                        if type(v)=='string' then __v138State.Mode=v end
+                    end})
+                panel:AddSlider('mod_v138_rage_attack_time',{Text='Attack Time',Default=.12,Min=.03,Max=2,Rounding=2,
+                    Callback=function(v) __v138State.AttackTime=tonumber(v) or .12 end})
+                panel:AddSlider('mod_v138_rage_range',{Text='Target Range',Default=500,Min=20,Max=1500,Rounding=0,
+                    Callback=function(v) __v138State.MaximumRange=tonumber(v) or 500 end})
+            end)
+            if not ok then __v138Attached=false;warn('[Rage v2 UI] '..tostring(errorText)) end
+        end
         function tab:AddLeftGroupbox(value038)
             local shownName=type(value038)=='string' and value038:lower()=='name spoofer' and 'spoofer' or value038
             __modV130MapBeforeLoadout(1,value038)
+            __v138AttachV2(value038)
             local group=__modV18InfoSpoofer(self:AddGroupbox({ Side = 1, Name = shownName }),value038)
             __modV130ExpandLoadout(group,value038)
             -- v62: native Automation / loadout UI already exists; do not build duplicate controls.
@@ -5796,6 +6026,7 @@ function Native.tab(captures)
         function tab:AddRightGroupbox(value040)
             local shownName=type(value040)=='string' and value040:lower()=='name spoofer' and 'spoofer' or value040
             __modV130MapBeforeLoadout(2,value040)
+            __v138AttachV2(value040)
             local group = __modV18InfoSpoofer(self:AddGroupbox({ Side = 2, Name = shownName }),value040)
             __modV130ExpandLoadout(group,value040)
             if type(value040) == 'string' and value040:lower() == 'character' then
@@ -5848,6 +6079,7 @@ function Native.tab(captures)
                 warn('[Mod v134 UI] AddLeftTabbox: '..tostring(box))
                 return nil
             end
+            if tostring(value042 or ''):lower()=='ragebot' then pcall(__v138AttachV2,value042) end
             -- v135: Do not decorate a native Tabbox inside the VM callback.
             -- The wrapper queries Instance-backed page identity and, under
             -- restricted executor capability, aborts the entire native UI build.
@@ -5861,6 +6093,7 @@ function Native.tab(captures)
                 warn('[Mod v134 UI] AddRightTabbox: '..tostring(box))
                 return nil
             end
+            if tostring(value044 or ''):lower()=='ragebot' then pcall(__v138AttachV2,value044) end
             -- v136: restore Auto Queue only inside the genuine Automation tabbox.
             -- Do not call __modV66Misc() or access Instances in the VM callback.
             if type(value044)=='string' and value044:lower()=='automation'
