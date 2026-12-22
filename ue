@@ -5494,6 +5494,10 @@ function Native.tab(captures)
             if dest==id then return end
             local row=reg[dest]
             if not row then return end
+            local stablePool={}
+            if isLoadout and type(values)=='table' then
+                for _,v in ipairs(values) do stablePool[#stablePool+1]=v end
+            end
             task.spawn(function()
                 -- Config loads asynchronously. An explicit UI selection wins only
                 -- after the actual user changes the dropdown.
@@ -5517,6 +5521,7 @@ function Native.tab(captures)
                                     merged[#merged+1]=v
                                 end
                             end
+                            for _,v in ipairs(stablePool) do addChoice(v) end
                             for _,v in ipairs(row.Values or {}) do addChoice(v) end
                             for _,v in ipairs(target.Values or {}) do addChoice(v) end
                             addChoice(target.Value)
@@ -5537,7 +5542,7 @@ function Native.tab(captures)
             end)
         end
         local function __modV66Loadout(group,name)
-            if not __modV66Misc() or not tostring(name or ''):lower():find('loadout',1,true) then return end
+            if not tostring(name or ''):lower():find('loadout',1,true) then return end
             if group.__modV66Loadout then return end
             group.__modV66Loadout=true
             -- v77: the original UI adds its auto-select toggle *after* creating
@@ -5744,7 +5749,7 @@ function Native.tab(captures)
         -- Add Map before the native Loadout group, in the very same column.
         -- This maintains the actual UIListLayout order rather than a delayed append.
         local function __modV130ExpandLoadout(group,name)
-            if not __modV66Misc() or not tostring(name or ''):lower():find('loadout',1,true) then return group end
+            if not tostring(name or ''):lower():find('loadout',1,true) then return group end
             local base=group.AddDropdown
             if type(base)~='function' then return group end
             local pools={
@@ -5777,11 +5782,30 @@ function Native.tab(captures)
                     cloned.Values=merged
                     settings=cloned
                 end
-                return base(self,id,settings)
+                local control=base(self,id,settings)
+                if fallback and type(control)=='table' and type(control.SetValues)=='function'
+                    and not control.__v140StableValues then
+                    control.__v140StableValues=true
+                    local originalSetValues=control.SetValues
+                    local persistent={}
+                    local seen={}
+                    local function gather(v)
+                        if type(v)=='string' and v~='' and not seen[v] then
+                            seen[v]=true; persistent[#persistent+1]=v
+                        end
+                    end
+                    for _,v in ipairs((settings and settings.Values) or {}) do gather(v) end
+                    for _,v in ipairs(control.Values or {}) do gather(v) end
+                    control.SetValues=function(self,newValues,...)
+                        for _,v in ipairs(newValues or {}) do gather(v) end
+                        return originalSetValues(self,persistent,...)
+                    end
+                end
+                return control
             end
             return group
         end
-        -- v138: independent imported-Rage adaptation from Anal_Kill_Triggerbot_Body_Fixed(10).
+        -- v139: v138 Rage adaptation (not source-identical to Anal.kill); robust UI insertion.
         -- Preserve the legacy Rage controls and give v2 a separate, right-side panel.
         local __v138Attached=false
         local __v138State={Enabled=false,Mode='Original Rage',Target=nil,Generation=0,AttackTime=.12,MaximumRange=500,VoidSpam=false,Busy=false,LastAttack=0}
@@ -5994,7 +6018,7 @@ function Native.tab(captures)
             end)
         end
         local function __v138AttachV2(name)
-            if __v138Attached or tostring(name or ''):lower()~='ragebot' then return end
+            if __v138Attached or not ({ragebot=true,rage=true,['rage bot']=true})[tostring(name or ''):lower()] then return end
             __v138Attached=true
             local ok,errorText=pcall(function()
                 local panel=tab:AddGroupbox({Side=2,Name='v2'})
@@ -6071,6 +6095,46 @@ function Native.tab(captures)
             -- v108: Native Auto Queue owns the UI; do not inject a duplicate standalone group.
             return __modV113AntiAimGroup(__modV86SkyboxGroup(__modV86AvatarGroup(__modV46ManualRageSelector(__modV19GroupESP(group,value040)),value040)))
         end
+        -- v140: Single non-deferred hook for native Automation panes.
+        -- This avoids relying on left/right column or a potentially restricted
+        -- access to the Misc tab's Text Instance during VM execution.
+        local function __v140Automation(box,name)
+            if type(box)~='table' or type(box.AddTab)~='function'
+                or tostring(name or ''):lower():gsub('%s+','')~='automation'
+                or box.__v140AutomationWrapped then return box end
+            box.__v140AutomationWrapped=true
+            local nativeAdd=box.AddTab
+            box.AddTab=function(self,paneName,...)
+                local panel=nativeAdd(self,paneName,...)
+                if tostring(paneName or ''):lower():gsub('%s+','')~='autoqueue'
+                    or type(panel)~='table' or panel.__v140QueueReady then return panel end
+                panel.__v140QueueReady=true
+                local toggles=capture01.Toggles or {}
+                local options=capture01.Options or {}
+                local oldToggle,oldDropdown=panel.AddToggle,panel.AddDropdown
+                if type(oldToggle)~='function' or type(oldDropdown)~='function' then return panel end
+                -- Add the actual native settings if missing. For pre-registered
+                -- settings add a synchronized display proxy instead of a duplicate ID.
+                local ok,err=pcall(function()
+                    __modV66Bind(panel,'auto_queue_enabled','enabled','toggle',nil,false)
+                    __modV66Bind(panel,'auto_queue_mode','Game Mode','dropdown',
+                        {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
+                end)
+                if not ok then warn('[Mod v140 Auto Queue] '..tostring(err)) end
+                -- The VM may populate the same native tab immediately afterwards.
+                -- Return its already-created control rather than insert duplicates.
+                panel.AddToggle=function(self,id,settings)
+                    if id=='auto_queue_enabled' and toggles[id] then return toggles[id] end
+                    return oldToggle(self,id,settings)
+                end
+                panel.AddDropdown=function(self,id,settings)
+                    if id=='auto_queue_mode' and options[id] then return options[id] end
+                    return oldDropdown(self,id,settings)
+                end
+                return panel
+            end
+            return box
+        end
         function tab:AddLeftTabbox(value042)
             local ok,box=pcall(function()
                 return tab:AddTabbox({ Name = value042, Side = 1 })
@@ -6079,11 +6143,22 @@ function Native.tab(captures)
                 warn('[Mod v134 UI] AddLeftTabbox: '..tostring(box))
                 return nil
             end
+            -- v139: Rage is usually a TAB INSIDE a Tabbox, not a groupbox named Ragebot.
+            -- Intercept the registered tab name, while preserving the existing container.
+            if type(box)=='table' and type(box.AddTab)=='function' then
+                local __v139NativeAddTab=box.AddTab
+                box.AddTab=function(self,paneName,...)
+                    local panel=__v139NativeAddTab(self,paneName,...)
+                    if ({ragebot=true,rage=true,['rage bot']=true})[tostring(paneName or ''):lower()] then
+                        local ok,err=pcall(__v138AttachV2,paneName)
+                        if not ok then warn('[Rage v2 UI] '..tostring(err)) end
+                    end
+                    return panel
+                end
+            end
             if tostring(value042 or ''):lower()=='ragebot' then pcall(__v138AttachV2,value042) end
-            -- v135: Do not decorate a native Tabbox inside the VM callback.
-            -- The wrapper queries Instance-backed page identity and, under
-            -- restricted executor capability, aborts the entire native UI build.
-            return box
+            -- v140: Auto Queue works regardless of the Automation column.
+            return __v140Automation(box,value042)
         end
         function tab:AddRightTabbox(value044)
             local ok,box=pcall(function()
@@ -6093,47 +6168,19 @@ function Native.tab(captures)
                 warn('[Mod v134 UI] AddRightTabbox: '..tostring(box))
                 return nil
             end
-            if tostring(value044 or ''):lower()=='ragebot' then pcall(__v138AttachV2,value044) end
-            -- v136: restore Auto Queue only inside the genuine Automation tabbox.
-            -- Do not call __modV66Misc() or access Instances in the VM callback.
-            if type(value044)=='string' and value044:lower()=='automation'
-                and type(box)=='table'
-                and type(box.AddTab)=='function' then
-                local nativeAddTab=box.AddTab
+            if type(box)=='table' and type(box.AddTab)=='function' then
+                local __v139NativeAddTab=box.AddTab
                 box.AddTab=function(self,paneName,...)
-                    local pane=nativeAddTab(self,paneName,...)
-                    if tostring(paneName or ''):lower()~='auto queue'
-                        or type(pane)~='table' or pane.__v136QueueReady then
-                        return pane
+                    local panel=__v139NativeAddTab(self,paneName,...)
+                    if ({ragebot=true,rage=true,['rage bot']=true})[tostring(paneName or ''):lower()] then
+                        local ok,err=pcall(__v138AttachV2,paneName)
+                        if not ok then warn('[Rage v2 UI] '..tostring(err)) end
                     end
-                    pane.__v136QueueReady=true
-                    -- The VM may also attempt to populate the pane. Return the
-                    -- already created native controls in that case, without
-                    -- producing duplicate rows or independent sections.
-                    local tReg=capture01.Toggles or {}
-                    local oReg=capture01.Options or {}
-                    local addToggle=pane.AddToggle
-                    local addDropdown=pane.AddDropdown
-                    if type(addToggle)=='function' and type(addDropdown)=='function' then
-                        local ok,err=pcall(function()
-                            __modV66Bind(pane,'auto_queue_enabled','enabled','toggle',nil,false)
-                            __modV66Bind(pane,'auto_queue_mode','Game Mode','dropdown',
-                                {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
-                        end)
-                        if not ok then warn('[Mod v136 Auto Queue] '..tostring(err)) end
-                        pane.AddToggle=function(self,id,settings)
-                            if id=='auto_queue_enabled' and tReg[id] then return tReg[id] end
-                            return addToggle(self,id,settings)
-                        end
-                        pane.AddDropdown=function(self,id,settings)
-                            if id=='auto_queue_mode' and oReg[id] then return oReg[id] end
-                            return addDropdown(self,id,settings)
-                        end
-                    end
-                    return pane
+                    return panel
                 end
             end
-            return box
+            if tostring(value044 or ''):lower()=='ragebot' then pcall(__v138AttachV2,value044) end
+            return __v140Automation(box,value044)
         end
         function tab:Remove()
             table.clear(tab)
