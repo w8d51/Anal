@@ -5470,6 +5470,20 @@ function Native.tab(captures)
             end
             local opts={Text=label,Default=initial}
             if dest~=id then opts.Callback=apply end
+            if isLoadout and type(values)=='table' then
+                local merged,seen={},{}
+                local function add(v)
+                    if type(v)=='string' and v~='' and not seen[v] then
+                        seen[v]=true; merged[#merged+1]=v
+                    end
+                end
+                for _,v in ipairs(values) do add(v) end
+                if native and type(native.Values)=='table' then
+                    for _,v in ipairs(native.Values) do add(v) end
+                end
+                add(initial)
+                values=merged
+            end
             if kind=='toggle' then
                 section:AddToggle(dest,opts)
             else
@@ -5492,6 +5506,25 @@ function Native.tab(captures)
                         -- did not exist at the moment the visible row changed.
                         if pendingChoice~=nil then
                             if forward(pendingChoice) then pendingChoice=nil end
+                        end
+                        -- v136: late native list hydration must expand the visible
+                        -- dropdown, not replace its available choices with a short list.
+                        if isLoadout and type(row.SetValues)=='function' then
+                            local merged,seen={},{}
+                            local function addChoice(v)
+                                if type(v)=='string' and v~='' and not seen[v] then
+                                    seen[v]=true
+                                    merged[#merged+1]=v
+                                end
+                            end
+                            for _,v in ipairs(row.Values or {}) do addChoice(v) end
+                            for _,v in ipairs(target.Values or {}) do addChoice(v) end
+                            addChoice(target.Value)
+                            if #merged>#(row.Values or {}) then
+                                syncing=true
+                                pcall(function() row:SetValues(merged) end)
+                                syncing=false
+                            end
                         end
                         local now=target.Value
                         if now~=nil and tostring(row.Value)~=tostring(now) and type(row.SetValue)=='function' then
@@ -5828,9 +5861,45 @@ function Native.tab(captures)
                 warn('[Mod v134 UI] AddRightTabbox: '..tostring(box))
                 return nil
             end
-            -- v135: Do not decorate a native Tabbox inside the VM callback.
-            -- The wrapper queries Instance-backed page identity and, under
-            -- restricted executor capability, aborts the entire native UI build.
+            -- v136: restore Auto Queue only inside the genuine Automation tabbox.
+            -- Do not call __modV66Misc() or access Instances in the VM callback.
+            if type(value044)=='string' and value044:lower()=='automation'
+                and type(box)=='table'
+                and type(box.AddTab)=='function' then
+                local nativeAddTab=box.AddTab
+                box.AddTab=function(self,paneName,...)
+                    local pane=nativeAddTab(self,paneName,...)
+                    if tostring(paneName or ''):lower()~='auto queue'
+                        or type(pane)~='table' or pane.__v136QueueReady then
+                        return pane
+                    end
+                    pane.__v136QueueReady=true
+                    -- The VM may also attempt to populate the pane. Return the
+                    -- already created native controls in that case, without
+                    -- producing duplicate rows or independent sections.
+                    local tReg=capture01.Toggles or {}
+                    local oReg=capture01.Options or {}
+                    local addToggle=pane.AddToggle
+                    local addDropdown=pane.AddDropdown
+                    if type(addToggle)=='function' and type(addDropdown)=='function' then
+                        local ok,err=pcall(function()
+                            __modV66Bind(pane,'auto_queue_enabled','enabled','toggle',nil,false)
+                            __modV66Bind(pane,'auto_queue_mode','Game Mode','dropdown',
+                                {'1v1','ranked 1v1','2v2','ranked 2v2','3v3','ranked 3v3','4v4','5v5','1v1v1','2v2v2'},'1v1')
+                        end)
+                        if not ok then warn('[Mod v136 Auto Queue] '..tostring(err)) end
+                        pane.AddToggle=function(self,id,settings)
+                            if id=='auto_queue_enabled' and tReg[id] then return tReg[id] end
+                            return addToggle(self,id,settings)
+                        end
+                        pane.AddDropdown=function(self,id,settings)
+                            if id=='auto_queue_mode' and oReg[id] then return oReg[id] end
+                            return addDropdown(self,id,settings)
+                        end
+                    end
+                    return pane
+                end
+            end
             return box
         end
         function tab:Remove()
